@@ -71,7 +71,14 @@ function main()
             advisory.modified = now
             updated = true
         end
-        if SecurityAdvisories.update_osv_withdrawal!(advisory, now)
+        no_affected_since = if isnothing(advisory.withdrawn) && !isempty(advisory.jlsec_upstream_range_reviews) &&
+                               !SecurityAdvisories.is_vulnerable(advisory)
+            something(advisory.jlsec_no_affected_since, now)
+        else
+            nothing
+        end
+        if advisory.jlsec_no_affected_since != no_affected_since
+            advisory.jlsec_no_affected_since = no_affected_since
             advisory.modified = now
             updated = true
         end
