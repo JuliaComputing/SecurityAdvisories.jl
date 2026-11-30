@@ -397,7 +397,8 @@ function with_component_maps(f; projects, packages, versions=nothing)
 end
 
 @testset "reviewed upstream ranges" begin
-    using SecurityAdvisories: merge_fetched_updates, should_propose_package_advisory, to_osv_dict, update
+    using SecurityAdvisories: merge_fetched_updates, print_advisory_versions, should_propose_package_advisory,
+                              to_osv_dict, to_toml_frontmatter, update
     component = "example:zstd"
     alias = "example:zstd_alias"
     other = "example:other"
@@ -455,7 +456,10 @@ end
         # A claim can vanish without withdrawing an otherwise valid reviewed assessment.
         missing_entry = fetched(Dict(); affected=PackageVulnerability[])
         @test should_propose_package_advisory(pkg, missing_entry, original)
-        @test isnothing(update(original, missing_entry).withdrawn)
+        dropped = update(original, missing_entry)
+        @test isnothing(dropped.withdrawn)
+        report = sprint(print_advisory_versions, dropped, to_toml_frontmatter(original))
+        @test occursin("**$alias**: claim removed by CVE-2025-99999 (was: `= 1.2.3`)", report)
 
         # Other component and package ranges remain effective.
         other_entry = PackageVulnerability(second_pkg, [narrow_range])

@@ -232,13 +232,20 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
     old_pkgs = Dict{String,Any}(string(get(e, "pkg", "?")) => get(e, "ranges", Any[]) for e in aff(old))
     new_affected = aff(new)
     pkgs = [string(get(e, "pkg", "")) for e in new_affected]
-    components = [(src_id, vp, ranges) for (src_id, vp, ranges) in source_affected(new)
+    raw_components = source_affected(new)
+    components = [(src_id, vp, ranges) for (src_id, vp, ranges) in raw_components
                   if any(in(packages_with_upstream_component(vp)), pkgs)]
     if !allequal(first.(components))
         # Several sources list components, but only one's data was used for the ranges
         used = pick_used(new)
         used === nothing || filter!(((src_id, _, _),) -> src_id == used, components)
     end
+    old_components = source_affected(old)
+    old_ranges = Dict((src_id, cpe) => ranges for (src_id, cpe, ranges) in old_components)
+    new_claims = Set((src_id, cpe) for (src_id, cpe, _) in raw_components)
+    all_pkgs = union(pkgs, keys(old_pkgs))
+    removed = [(src_id, cpe, ranges) for (src_id, cpe, ranges) in old_components
+               if (src_id, cpe) ∉ new_claims && any(in(packages_with_upstream_component(cpe)), all_pkgs)]
 
     function pkgline(e, indent)
         pkg = string(get(e, "pkg", "?"))
@@ -253,19 +260,21 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
         end
     end
 
-    println(io, "- ", mdcode(id), from, isempty(components) ? " for packages:" : " for upstream project(s):")
-    if isempty(components)
+    has_components = !isempty(components) || !isempty(removed)
+    println(io, "- ", mdcode(id), from, has_components ? " for upstream project(s):" : " for packages:")
+    if !has_components
         foreach(e -> pkgline(e, "    "), new_affected)
     else
-        old_components = Dict{Any,Any}((src_id, cpe) => ranges
-                                       for (src_id, cpe, ranges) in source_affected(old))
         for (src_id, cpe, newr) in components
-            oldr = get(old_components, (src_id, cpe), nothing)
+            oldr = get(old_ranges, (src_id, cpe), nothing)
             was = oldr === nothing || isequal(oldr, newr) ? "" : string(" (was: ", ranges_str(oldr), ")")
             unparsed = [r for r in newr if tryparse(VersionRange, string(r)) === nothing]
             note = isempty(unparsed) ? "" : string(" — ⚠ could not parse ", ranges_str(unparsed),
                                                    "; unparseable ranges count as all versions")
             println(io, "    - **", cpe, "** (per ", src_id, ") at versions: ", ranges_str(newr), was, note)
+        end
+        for (src_id, cpe, oldr) in removed
+            println(io, "    - **", cpe, "**: claim removed by ", src_id, " (was: ", ranges_str(oldr), ")")
         end
         println(io, "    - mapping to packages:")
         foreach(e -> pkgline(e, "        "), new_affected)
