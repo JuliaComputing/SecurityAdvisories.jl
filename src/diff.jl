@@ -258,10 +258,27 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
 
     has_components = !isempty(components) || !isempty(removed)
     overrides = get(new, "jlsec_upstream_range_overrides", Dict())
-    headline = has_components || !isempty(overrides) ? " for upstream project(s):" : " for packages:"
+    old_overrides = old === nothing ? Dict() : get(old, "jlsec_upstream_range_overrides", Dict())
+    headline = has_components || !isempty(overrides) || !isempty(old_overrides) ? " for upstream project(s):" : " for packages:"
     println(io, "- ", mdcode(id), from, headline)
-    for (cpe, override) in sort!(collect(overrides); by=first)
-        println(io, "    - Upstream range override for ", mdcode(cpe), ": ", ranges_str(override["reviewed_ranges"]))
+    for cpe in sort!(collect(union(keys(overrides), keys(old_overrides))))
+        override, old_override = get(overrides, cpe, nothing), get(old_overrides, cpe, nothing)
+        if override === nothing
+            println(io, "    - Upstream range override for ", mdcode(cpe), " removed (was: ",
+                    ranges_str(old_override["reviewed_ranges"]), ")")
+            continue
+        end
+        newr = override["reviewed_ranges"]
+        changes = String[]
+        old !== nothing && old_override === nothing && push!(changes, "new")
+        old_override !== nothing && !isequal(old_override["reviewed_ranges"], newr) &&
+            push!(changes, string("was: ", ranges_str(old_override["reviewed_ranges"])))
+        old_override !== nothing && !isequal(get(old_override, "reason", nothing), get(override, "reason", nothing)) &&
+            push!(changes, "reason changed")
+        old_override !== nothing && !isequal(get(old_override, "references", nothing), get(override, "references", nothing)) &&
+            push!(changes, "references changed")
+        println(io, "    - Upstream range override for ", mdcode(cpe), ": ", ranges_str(newr),
+                isempty(changes) ? "" : string(" (", join(changes, "; "), ")"))
     end
     if !has_components
         foreach(e -> pkgline(e, "    "), new_affected)

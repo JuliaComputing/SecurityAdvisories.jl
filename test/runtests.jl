@@ -556,6 +556,83 @@ end
     end
 end
 
+@testset "upstream range overrides: rejections, unresolved overrides, and reports" begin
+    using SecurityAdvisories: UpstreamRangeOverride, merge_fetched_updates, print_advisory_versions,
+                              should_propose_package_advisory, to_toml_frontmatter, update
+    P, Q = "repology.org/project/zstd", "repology.org/project/other"
+    A, B = "Zstd_jll", "Other_jll"
+    override(ranges) = UpstreamRangeOverride(reviewed_ranges=ranges, reason="Reviewed.",
+                                             references=["https://example.invalid/evidence"])
+    upstream = ["CVE-2025-99999"]
+    advisory(; overrides, claims, affected) = Advisory(id="JLSEC-2025-9998", upstream=upstream, affected=affected,
+        jlsec_upstream_range_overrides=overrides, jlsec_sources=[test_source(affected=claims)])
+    fetched(claims, affected) = Advisory(; upstream, affected,
+        jlsec_sources=[test_source(imported=DateTime(2026,2,1), affected=claims)])
+    pkgentry(adv, pkg) = only(v for v in adv.affected if v.pkg == pkg)
+    published_A = PackageVulnerability(A, [VR{VersionNumber}(">= 1.1.0+0")])
+    feed_A = PackageVulnerability(A, [VR{VersionNumber}(">= 1.0.0+0, < 1.1.0+0")])
+    feed_B = PackageVulnerability(B, [VR{VersionNumber}("< 2.0.0+0")])
+
+    with_component_maps(; projects=Dict(("example", "zstd") => [P], ("example", "zstd_alias") => [P],
+                                        ("example", "other") => [Q]),
+                        packages=Dict(P => [A], Q => [B]),
+                        versions=Dict(A => Dict("1.0.0+0" => Dict(P => ["1.0.0"]), "1.1.0+0" => Dict(P => ["1.1.0"])),
+                                      B => Dict("1.0.0+0" => Dict(Q => ["2.0.0"]), "2.0.0+0" => Dict(Q => ["3.0.0"])))) do
+        claims = Dict("example:zstd" => ["= 1.1.0"])
+        original = advisory(; overrides=Dict("example:zstd" => override([">= 1.1.0"])), claims, affected=[published_A])
+        same = fetched(claims, [published_A])
+        @test update(original, same) === original
+
+        # Rejections keep new packages out, but don't retract published entries
+        rejected = SecurityAdvisories.rejected_advisories()
+        for entry in (Dict("reason" => "Not applicable"), Dict("packages" => [A]))
+            rejected["CVE-2025-99999"] = entry
+            try
+                @test update(original, same) === original
+                @test !should_propose_package_advisory(A, same, original)
+                @test isempty(merge_fetched_updates(advisory(; overrides=original.jlsec_upstream_range_overrides,
+                                                              claims, affected=PackageVulnerability[]), [same]).affected)
+            finally
+                delete!(rejected, "CVE-2025-99999")
+            end
+        end
+
+        # Conflicting overrides on aliases of one project keep only its packages' published ranges
+        both_claims = Dict("example:zstd" => ["= 1.0.0"], "example:other" => ["= 2.0.0"])
+        conflicted = advisory(; overrides=Dict("example:zstd" => override([">= 1.1.0"]),
+                                               "example:zstd_alias" => override([">= 1.0.0"])),
+                              claims=both_claims, affected=[published_A])
+        merged = merge_fetched_updates(conflicted, [fetched(both_claims, [feed_A, feed_B])])
+        @test pkgentry(merged, A) == published_A
+        @test pkgentry(merged, B) == feed_B
+        @test recipe_update_candidates(conflicted) isa Vector
+
+        # An unmapped override that some source claims can't apply to any package
+        unmapped_claims = merge(both_claims, Dict("example:unmapped" => ["*"]))
+        unmapped = advisory(; overrides=Dict("example:unmapped" => override([">= 1.0.0"])),
+                            claims=unmapped_claims, affected=[published_A])
+        merged = merge_fetched_updates(unmapped, [fetched(unmapped_claims, [feed_A, feed_B])])
+        @test pkgentry(merged, A) == feed_A
+        @test pkgentry(merged, B) == feed_B
+
+        # An unmapped override that no source claims may be meant for any claimed component
+        unclaimed = advisory(; overrides=Dict("example:unmapped" => override([">= 1.0.0"])),
+                             claims=both_claims, affected=[published_A])
+        merged = merge_fetched_updates(unclaimed, [fetched(both_claims, [feed_A, feed_B])])
+        @test merged.affected == [published_A]
+
+        # Reports show removed and changed overrides
+        removed = deepcopy(original)
+        empty!(removed.jlsec_upstream_range_overrides)
+        report = sprint(print_advisory_versions, removed, to_toml_frontmatter(original))
+        @test occursin("Upstream range override for `example:zstd` removed (was: `>= 1.1.0`)", report)
+        widened = deepcopy(original)
+        widened.jlsec_upstream_range_overrides["example:zstd"] = override([">= 1.0.0"])
+        report = sprint(print_advisory_versions, widened, to_toml_frontmatter(original))
+        @test occursin("Upstream range override for `example:zstd`: `>= 1.0.0` (was: `>= 1.1.0`)", report)
+    end
+end
+
 @testset "recipe update candidates" begin
     unbounded = [VR{VersionNumber}(">= 1.0.0")]
     bounded = [VR{VersionNumber}(">= 1.0.0, < 2.0.0")]

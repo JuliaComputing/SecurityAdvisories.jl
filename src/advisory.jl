@@ -305,22 +305,39 @@ function upstream_components(pkg, source)
             for project in upstream_projects_by_cpe(vp) if pkg in packages_with_project(project))
 end
 
-function upstream_overrides_by_project(overrides)
+"""
+    upstream_overrides_by_project(overrides, sources)
+
+Return `(ranges_by_project, unresolved)`: the reviewed ranges for each upstream project with an
+override, and the set of projects whose ranges can't be determined safely. Packages that ship an
+unresolved project should keep their published entries until a human resolves the problem.
+
+* Overrides on two CPE aliases of the same project with different ranges conflict, so only that
+  project is unresolved.
+* An override whose component maps to no project has nothing to apply to if a source claims that
+  same component (the feeds can't map it to packages either). Otherwise it may be meant for
+  one of the sources' components under another name, so all of the sources' projects are unresolved.
+"""
+function upstream_overrides_by_project(overrides, sources)
     ranges_by_project = Dict{String,Vector{String}}()
+    unresolved = Set{String}()
+    claimed = Set(lowercase(vp) for src in sources for vp in keys(src.affected) if contains(vp, ":"))
     for (component, override) in sort!(collect(overrides); by=first)
         projects = upstream_projects_by_cpe(component)
         if isempty(projects)
             @warn "Could not identify a project for an upstream range override" component
-            return nothing
+            lowercase(component) in claimed && continue
+            union!(unresolved, (p for vp in claimed for p in upstream_projects_by_cpe(vp)))
         end
         for project in projects
             if get!(ranges_by_project, project, override.reviewed_ranges) != override.reviewed_ranges
-                @warn "Conflicting overrides for an upstream project" project
-                return nothing
+                @warn "Conflicting overrides for an upstream project; keeping published ranges for its packages" project
+                push!(unresolved, project)
             end
         end
     end
-    return ranges_by_project
+    foreach(p -> delete!(ranges_by_project, p), unresolved)
+    return ranges_by_project, unresolved
 end
 
 function project_overridden_ranges(pkg, sources, overrides_by_project)
@@ -387,8 +404,7 @@ the association is computed with [`packages_with_upstream_component`](@ref).
 """
 function recipe_update_candidates(a::Advisory)
     candidates = Pair{String, VersionString}[]
-    overrides_by_project = upstream_overrides_by_project(a.jlsec_upstream_range_overrides)
-    isnothing(overrides_by_project) && return candidates
+    overrides_by_project, unresolved = upstream_overrides_by_project(a.jlsec_upstream_range_overrides, a.jlsec_sources)
     for vuln in a.affected
         endswith(vuln.pkg, "_jll") && is_vulnerable(vuln) && !has_upper_bound(vuln) || continue
         # Versions of different upstream projects can't be compared, so find the largest fixed version per project
@@ -396,7 +412,7 @@ function recipe_update_candidates(a::Advisory)
         override_ranges = (proj => ranges for (proj, ranges) in overrides_by_project if vuln.pkg in packages_with_project(proj))
         feed_ranges = ((proj => ranges) for src in a.jlsec_sources
                        for (_, proj, ranges) in upstream_components(vuln.pkg, src)
-                       if !haskey(overrides_by_project, proj))
+                       if !haskey(overrides_by_project, proj) && proj ∉ unresolved)
         for (proj, ranges) in Iterators.flatten((override_ranges, feed_ranges))
             project = chopprefix(proj, "repology.org/project/")
             for v in ranges
@@ -469,16 +485,22 @@ function merge_fetched_updates(original::Advisory, updates; reset_fields=Symbol[
     advisory = Advisory(; (f => getfield(original, f) for f in fieldnames(Advisory) if f ∉ reset_fields)...)
     result = foldl(combine, updates; init=advisory)
     isempty(result.jlsec_upstream_range_overrides) && return result
-    overrides_by_project = upstream_overrides_by_project(result.jlsec_upstream_range_overrides)
-    if isnothing(overrides_by_project)
-        # An unresolved override makes feed-only ranges unsafe to publish.
-        result.affected = copy(original.affected)
-    else
-        packages = Set(pkg for project in keys(overrides_by_project) for pkg in packages_with_project(project))
-        projected = [project_overridden_ranges(pkg, result.jlsec_sources, overrides_by_project) for pkg in sort!(collect(packages))]
-        result.affected = vcat(filter(v -> v.pkg ∉ packages, result.affected), filter(is_vulnerable, projected))
+    overrides_by_project, unresolved = upstream_overrides_by_project(result.jlsec_upstream_range_overrides, result.jlsec_sources)
+    # An unresolved override makes feed-only ranges unsafe to publish for the packages it may cover
+    frozen = Set(pkg for project in unresolved for pkg in packages_with_project(project))
+    packages = setdiff(Set(pkg for project in keys(overrides_by_project) for pkg in packages_with_project(project)), frozen)
+    projected = [project_overridden_ranges(pkg, result.jlsec_sources, overrides_by_project) for pkg in sort!(collect(packages))]
+    if filter_rejected
+        # A rejection keeps newly projected packages out, but doesn't retract published entries;
+        # those are withdrawn or edited by hand
+        rejection = find_rejected(result)
+        published = Set(v.pkg for v in original.affected)
+        rejected(pkg) = !isnothing(rejection) && (!haskey(last(rejection), "packages") || pkg in last(rejection)["packages"])
+        filter!(v -> v.pkg in published || !rejected(v.pkg), projected)
     end
-    filter_rejected && strip_rejected!(result)
+    result.affected = vcat(filter(v -> v.pkg ∉ packages && v.pkg ∉ frozen, result.affected),
+                           filter(v -> v.pkg in frozen, original.affected),
+                           filter(is_vulnerable, projected))
     return result
 end
 
