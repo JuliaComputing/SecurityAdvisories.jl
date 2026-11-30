@@ -398,7 +398,7 @@ end
 
 @testset "reviewed upstream ranges" begin
     using SecurityAdvisories: merge_fetched_updates, print_advisory_versions, should_propose_package_advisory,
-                              to_osv_dict, to_toml_frontmatter, update
+                              to_osv_dict, to_toml_frontmatter, update, update_osv_withdrawal!
     component = "example:zstd"
     alias = "example:zstd_alias"
     other = "example:other"
@@ -544,10 +544,33 @@ end
         @test only(claim_update.jlsec_sources).affected == revised_feed
         @test !should_propose_package_advisory(pkg, no_build_matches, claim_update)
 
+        # Publication preserves the OSV withdrawal date through later feed and text edits.
+        first_withdrawal = DateTime(2026,4,1)
+        later_edit = DateTime(2026,5,1)
+        @test update_osv_withdrawal!(no_affected, first_withdrawal)
+        published = tryparse(Advisory, sprint(print, no_affected))
+        edited = update(published, no_build_matches)
+        edited.modified = later_edit
+        @test !update_osv_withdrawal!(edited, later_edit)
+        @test to_osv_dict(edited)["withdrawn"] == to_osv_dict(first_withdrawal)
+        @test to_osv_dict(edited)["modified"] == to_osv_dict(later_edit)
+
         # An OSV-only withdrawal ends when metadata identifies affected Julia builds again.
         versions["1.2.0+1"][project] = ["1.2.1"]
-        @test should_propose_package_advisory(pkg, same, no_affected)
-        @test !haskey(to_osv_dict(update(no_affected, same)), "withdrawn")
+        @test should_propose_package_advisory(pkg, same, edited)
+        restored = update(edited, same)
+        @test update_osv_withdrawal!(restored, later_edit)
+        @test isnothing(restored.jlsec_no_affected_since)
+        @test !haskey(to_osv_dict(restored), "withdrawn")
+        empty!(restored.affected)
+        second_withdrawal = DateTime(2026,6,1)
+        @test update_osv_withdrawal!(restored, second_withdrawal)
+        @test to_osv_dict(restored)["withdrawn"] == to_osv_dict(second_withdrawal)
+
+        # An explicit withdrawal takes precedence over a temporary OSV withdrawal.
+        restored.withdrawn = later_edit
+        @test update_osv_withdrawal!(restored, second_withdrawal)
+        @test to_osv_dict(restored)["withdrawn"] == to_osv_dict(later_edit)
     end
 end
 

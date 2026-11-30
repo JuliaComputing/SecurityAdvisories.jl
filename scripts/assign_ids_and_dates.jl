@@ -71,6 +71,10 @@ function main()
             advisory.modified = now
             updated = true
         end
+        if SecurityAdvisories.update_osv_withdrawal!(advisory, now)
+            advisory.modified = now
+            updated = true
+        end
         if isnothing(advisory.published) || abs(advisory.published - git_published) > Dates.Day(1)
             error("$file: Computed published ($git_published) is far away from existing $(advisory.published)")
         end

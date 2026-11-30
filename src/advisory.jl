@@ -211,6 +211,7 @@ There is just one place where we differ:
     ## JLSEC database_specific fields:
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
     jlsec_upstream_range_reviews::Dict{String,UpstreamRangeReview} = Dict{String,UpstreamRangeReview}()
+    jlsec_no_affected_since::Union{DateTime, Nothing} = nothing
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
 osv_pairs(adv::Advisory) = [
@@ -244,6 +245,7 @@ function Base.:≈(a::Advisory, b::Advisory)
         Set(a.references) == Set(b.references) &&
         Set(a.credits) == Set(b.credits) &&
         a.jlsec_upstream_range_reviews == b.jlsec_upstream_range_reviews &&
+        a.jlsec_no_affected_since == b.jlsec_no_affected_since &&
         Set((src.id, src.published, src.url, src.affected) for src in a.jlsec_sources) ==
         Set((src.id, src.published, src.url, src.affected) for src in b.jlsec_sources)
 end
@@ -290,6 +292,18 @@ Return `true` if the `Advisory` or `PackageVulnerability` has a non-empty set of
 """
 is_vulnerable(a::Advisory) = any(is_vulnerable, a.affected)
 vulnerable_packages(a::Advisory) = [entry.pkg for entry in a.affected if is_vulnerable(entry)]
+
+needs_osv_withdrawal(a::Advisory) =
+    isnothing(a.withdrawn) && !isempty(a.jlsec_upstream_range_reviews) && !is_vulnerable(a)
+
+# Called when publishing the advisory. Record the transition once and clear it
+# when affected builds return or the advisory is explicitly withdrawn.
+function update_osv_withdrawal!(a::Advisory, now::DateTime)
+    since = needs_osv_withdrawal(a) ? something(a.jlsec_no_affected_since, now) : nothing
+    a.jlsec_no_affected_since == since && return false
+    a.jlsec_no_affected_since = since
+    return true
+end
 
 """
     is_direct(advisory)
@@ -581,6 +595,7 @@ function combine(a::Advisory, b::Advisory)
         credits = union(a.credits, b.credits),
         jlsec_sources = sources,
         jlsec_upstream_range_reviews = merge(b.jlsec_upstream_range_reviews, a.jlsec_upstream_range_reviews),
+        jlsec_no_affected_since = something(a.jlsec_no_affected_since, b.jlsec_no_affected_since, Some(nothing)),
     )
 end
 
@@ -793,10 +808,10 @@ function to_osv_dict(s::AdvisorySource)
 end
 function to_osv_dict(a::Advisory)
     d = OrderedDict(k => to_osv_dict(v) for (k,v) in osv_pairs(a) if is_populated(v))
-    if !isempty(a.jlsec_upstream_range_reviews) && !haskey(d, "affected")
+    if needs_osv_withdrawal(a)
         # An OSV record without affected builds must be withdrawn. Keep the JLSEC
         # review active so a later metadata update can map it to new builds.
-        get!(d, "withdrawn", to_osv_dict(a.modified))
+        d["withdrawn"] = to_osv_dict(something(a.jlsec_no_affected_since, a.modified))
     end
     d["database_specific"] = OrderedDict{String,Any}("license" => "CC-BY-4.0")
     for (k,v) in database_specific_pairs(a)
