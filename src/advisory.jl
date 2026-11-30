@@ -2,28 +2,28 @@ using DataStructures: OrderedDict
 using Dates: Dates, DateTime
 using CommonMark: CommonMark
 
-"""A reviewed range in an upstream component's release versions, with its supporting evidence."""
-@kwdef struct UpstreamRangeReview
+"""A range override in an upstream component's release versions, with its supporting evidence."""
+@kwdef struct UpstreamRangeOverride
     reviewed_ranges::Vector{String}
     reason::String
     references::Vector{String}
 
-    function UpstreamRangeReview(reviewed_ranges, reason, references)
+    function UpstreamRangeOverride(reviewed_ranges, reason, references)
         ranges = sort!(unique!(collect(String, reviewed_ranges)))
         links = sort!(unique!(collect(String, references)))
-        isempty(ranges) && throw(ArgumentError("an upstream range review must supply reviewed_ranges"))
+        isempty(ranges) && throw(ArgumentError("an upstream range override must supply reviewed_ranges"))
         all(r -> tryparse(VersionRange, r) !== nothing, ranges) ||
-            throw(ArgumentError("invalid reviewed upstream ranges: $(repr(ranges))"))
-        isempty(strip(reason)) && throw(ArgumentError("an upstream range review must supply a reason"))
+            throw(ArgumentError("invalid upstream override ranges: $(repr(ranges))"))
+        isempty(strip(reason)) && throw(ArgumentError("an upstream range override must supply a reason"))
         (isempty(links) || any(isempty ∘ strip, links)) &&
-            throw(ArgumentError("an upstream range review must supply evidence references"))
+            throw(ArgumentError("an upstream range override must supply evidence references"))
         return new(ranges, reason, links)
     end
 end
-Base.convert(::Type{UpstreamRangeReview}, d::AbstractDict) = UpstreamRangeReview(; Dict(Symbol(k)=>v for (k,v) in d)...)
-Base.:(==)(a::UpstreamRangeReview, b::UpstreamRangeReview) =
+Base.convert(::Type{UpstreamRangeOverride}, d::AbstractDict) = UpstreamRangeOverride(; Dict(Symbol(k)=>v for (k,v) in d)...)
+Base.:(==)(a::UpstreamRangeOverride, b::UpstreamRangeOverride) =
     a.reviewed_ranges == b.reviewed_ranges && a.reason == b.reason && a.references == b.references
-Base.hash(r::UpstreamRangeReview, h::UInt) = hash((r.reviewed_ranges, r.reason, r.references), h)
+Base.hash(r::UpstreamRangeOverride, h::UInt) = hash((r.reviewed_ranges, r.reason, r.references), h)
 
 """
     PackageVulnerability(; pkg, ranges)
@@ -210,7 +210,7 @@ There is just one place where we differ:
     credits::Vector{Credit} = Credit[]
     ## JLSEC database_specific fields:
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
-    jlsec_upstream_range_reviews::Dict{String,UpstreamRangeReview} = Dict{String,UpstreamRangeReview}()
+    jlsec_upstream_range_overrides::Dict{String,UpstreamRangeOverride} = Dict{String,UpstreamRangeOverride}()
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
 osv_pairs(adv::Advisory) = [
@@ -243,7 +243,7 @@ function Base.:≈(a::Advisory, b::Advisory)
         Set(a.affected) == Set(b.affected) &&
         Set(a.references) == Set(b.references) &&
         Set(a.credits) == Set(b.credits) &&
-        a.jlsec_upstream_range_reviews == b.jlsec_upstream_range_reviews &&
+        a.jlsec_upstream_range_overrides == b.jlsec_upstream_range_overrides &&
         Set((src.id, src.published, src.url, src.affected) for src in a.jlsec_sources) ==
         Set((src.id, src.published, src.url, src.affected) for src in b.jlsec_sources)
 end
@@ -304,17 +304,17 @@ function upstream_components(pkg, source)
             for project in upstream_projects_by_cpe(vp) if pkg in packages_with_project(project))
 end
 
-function reviewed_upstream_projects(reviews)
+function upstream_overrides_by_project(overrides)
     ranges_by_project = Dict{String,Vector{String}}()
-    for (component, review) in sort!(collect(reviews); by=first)
+    for (component, override) in sort!(collect(overrides); by=first)
         projects = upstream_projects_by_cpe(component)
         if isempty(projects)
-            @warn "Could not identify a project for a reviewed upstream range" component
+            @warn "Could not identify a project for an upstream range override" component
             return nothing
         end
         for project in projects
-            if get!(ranges_by_project, project, review.reviewed_ranges) != review.reviewed_ranges
-                @warn "Conflicting reviews for an upstream project" project
+            if get!(ranges_by_project, project, override.reviewed_ranges) != override.reviewed_ranges
+                @warn "Conflicting overrides for an upstream project" project
                 return nothing
             end
         end
@@ -322,9 +322,9 @@ function reviewed_upstream_projects(reviews)
     return ranges_by_project
 end
 
-function project_reviewed_ranges(pkg, sources, reviewed)
+function project_overridden_ranges(pkg, sources, overrides_by_project)
     ranges = VersionRange{VersionNumber}[]
-    for (project, versions) in reviewed
+    for (project, versions) in overrides_by_project
         pkg in packages_with_project(project) || continue
         for version in versions
             range = VersionRange(version; project=chopprefix(project, "repology.org/project/"))
@@ -332,13 +332,13 @@ function project_reviewed_ranges(pkg, sources, reviewed)
         end
     end
 
-    # Choose among feeds for each unreviewed project independently. A feed's
-    # aliases for a reviewed project are replaced regardless of CPE spelling.
-    unreviewed = Dict{String,PackageVulnerability}()
+    # Choose among feeds independently for each project without an override.
+    # An override applies to all of a project's CPE aliases.
+    from_feeds = Dict{String,PackageVulnerability}()
     for source in sort(sources; by=preferred_id_sort ∘ srcid)
         by_project = Dict{String,Vector{VersionRange{VersionNumber}}}()
         for (_, project, versions) in upstream_components(pkg, source)
-            haskey(reviewed, project) && continue
+            haskey(overrides_by_project, project) && continue
             converted = get!(Vector{VersionRange{VersionNumber}}, by_project, project)
             for version in versions
                 range = tryparse(VersionRange, version; project=chopprefix(project, "repology.org/project/"))
@@ -349,20 +349,20 @@ function project_reviewed_ranges(pkg, sources, reviewed)
         for (project, converted) in by_project
             isempty(converted) && continue
             candidate = PackageVulnerability(pkg, merge_ranges(converted))
-            unreviewed[project] = better_affected(get(unreviewed, project, candidate), candidate)
+            from_feeds[project] = better_affected(get(from_feeds, project, candidate), candidate)
         end
     end
-    for candidate in values(unreviewed)
+    for candidate in values(from_feeds)
         append!(ranges, candidate.ranges)
     end
     return PackageVulnerability(pkg, merge_ranges(ranges))
 end
 
-function reviewed_source_claims(a::Advisory)
-    reviewed_components = Set(lowercase.(keys(a.jlsec_upstream_range_reviews)))
-    projects = Set(project for vp in reviewed_components for project in upstream_projects_by_cpe(vp))
+function source_claims_for_overrides(a::Advisory)
+    overridden_components = Set(lowercase.(keys(a.jlsec_upstream_range_overrides)))
+    projects = Set(project for vp in overridden_components for project in upstream_projects_by_cpe(vp))
     return Dict((srcid(source), vp) => ranges for source in a.jlsec_sources for (vp, ranges) in source.affected
-                if lowercase(vp) in reviewed_components ||
+                if lowercase(vp) in overridden_components ||
                    (contains(vp, ":") && any(in(projects), upstream_projects_by_cpe(vp))))
 end
 
@@ -386,17 +386,17 @@ the association is computed with [`packages_with_upstream_component`](@ref).
 """
 function recipe_update_candidates(a::Advisory)
     candidates = Pair{String, VersionString}[]
-    reviewed = reviewed_upstream_projects(a.jlsec_upstream_range_reviews)
-    isnothing(reviewed) && return candidates
+    overrides_by_project = upstream_overrides_by_project(a.jlsec_upstream_range_overrides)
+    isnothing(overrides_by_project) && return candidates
     for vuln in a.affected
         endswith(vuln.pkg, "_jll") && is_vulnerable(vuln) && !has_upper_bound(vuln) || continue
         # Versions of different upstream projects can't be compared, so find the largest fixed version per project
         fixed = Dict{String, VersionString}()
-        reviewed_ranges = (proj => ranges for (proj, ranges) in reviewed if vuln.pkg in packages_with_project(proj))
+        override_ranges = (proj => ranges for (proj, ranges) in overrides_by_project if vuln.pkg in packages_with_project(proj))
         feed_ranges = ((proj => ranges) for src in a.jlsec_sources
                        for (_, proj, ranges) in upstream_components(vuln.pkg, src)
-                       if !haskey(reviewed, proj))
-        for (proj, ranges) in Iterators.flatten((reviewed_ranges, feed_ranges))
+                       if !haskey(overrides_by_project, proj))
+        for (proj, ranges) in Iterators.flatten((override_ranges, feed_ranges))
             project = chopprefix(proj, "repology.org/project/")
             for v in ranges
                 r = tryparse(VersionRange, v; project)
@@ -445,12 +445,12 @@ and new data from `updates`, but only if it results in material differences from
 """
 function update(original::Advisory, updates::Advisory; filter_rejected=true)
     result = merge_fetched_updates(original, (updates,); filter_rejected)
-    has_upstream_review = !isempty(result.jlsec_upstream_range_reviews)
+    has_upstream_override = !isempty(result.jlsec_upstream_range_overrides)
     if (!is_valid(updates) && is_valid(original)) ||
-       (!is_vulnerable(updates) && is_vulnerable(original) && !has_upstream_review)
+       (!is_vulnerable(updates) && is_vulnerable(original) && !has_upstream_override)
         # Sometimes the new updates are rejected but haven't set a withdrawn date (typically from NVD)
-        # A feed that finds no affected builds is also a withdrawal unless a review
-        # determines package eligibility. A review may match builds again as metadata changes.
+        # A feed that finds no affected builds is also a withdrawal unless an override
+        # determines package eligibility. An override may match builds again as metadata changes.
         result.withdrawn = Dates.now(Dates.UTC)
     end
     original ≈ result && return original # No need to update if nothing relevant changed
@@ -467,14 +467,14 @@ end
 function merge_fetched_updates(original::Advisory, updates; reset_fields=Symbol[], filter_rejected=true)
     advisory = Advisory(; (f => getfield(original, f) for f in fieldnames(Advisory) if f ∉ reset_fields)...)
     result = foldl(combine, updates; init=advisory)
-    isempty(result.jlsec_upstream_range_reviews) && return result
-    reviewed = reviewed_upstream_projects(result.jlsec_upstream_range_reviews)
-    if isnothing(reviewed)
-        # An unresolved review makes feed-only ranges unsafe to publish.
+    isempty(result.jlsec_upstream_range_overrides) && return result
+    overrides_by_project = upstream_overrides_by_project(result.jlsec_upstream_range_overrides)
+    if isnothing(overrides_by_project)
+        # An unresolved override makes feed-only ranges unsafe to publish.
         result.affected = copy(original.affected)
     else
-        packages = Set(pkg for project in keys(reviewed) for pkg in packages_with_project(project))
-        projected = [project_reviewed_ranges(pkg, result.jlsec_sources, reviewed) for pkg in sort!(collect(packages))]
+        packages = Set(pkg for project in keys(overrides_by_project) for pkg in packages_with_project(project))
+        projected = [project_overridden_ranges(pkg, result.jlsec_sources, overrides_by_project) for pkg in sort!(collect(packages))]
         result.affected = vcat(filter(v -> v.pkg ∉ packages, result.affected), filter(is_vulnerable, projected))
     end
     filter_rejected && strip_rejected!(result)
@@ -580,7 +580,7 @@ function combine(a::Advisory, b::Advisory)
         references = union(a.references, b.references),
         credits = union(a.credits, b.credits),
         jlsec_sources = sources,
-        jlsec_upstream_range_reviews = merge(b.jlsec_upstream_range_reviews, a.jlsec_upstream_range_reviews),
+        jlsec_upstream_range_overrides = merge(b.jlsec_upstream_range_overrides, a.jlsec_upstream_range_overrides),
     )
 end
 
@@ -672,9 +672,9 @@ end
 function to_toml_frontmatter(v::PackageVulnerability)
     return OrderedDict("pkg" => v.pkg, "ranges" => to_toml_frontmatter(v.ranges))
 end
-to_toml_frontmatter(r::UpstreamRangeReview) =
+to_toml_frontmatter(r::UpstreamRangeOverride) =
     OrderedDict{String,Any}("reviewed_ranges" => r.reviewed_ranges, "reason" => r.reason, "references" => r.references)
-to_toml_frontmatter(rs::Dict{String,UpstreamRangeReview}) =
+to_toml_frontmatter(rs::Dict{String,UpstreamRangeOverride}) =
     OrderedDict(k => to_toml_frontmatter(rs[k]) for k in sort!(collect(keys(rs))))
 sort_collection(xs) = xs
 sort_collection(xs::Vector{Severity}) = sort(xs, by=x->(x.type, x.score))
@@ -726,7 +726,7 @@ function Base.tryparse(::Type{Advisory}, s::Union{AbstractString, IO})
 
     return try
         advisory = Advisory(; Dict(Symbol(k)=>v for (k,v) in frontmatter)..., summary, details)
-        all(is_vendor_product, keys(advisory.jlsec_upstream_range_reviews)) || return nothing
+        all(is_vendor_product, keys(advisory.jlsec_upstream_range_overrides)) || return nothing
         advisory
     catch _
         nothing
@@ -813,4 +813,4 @@ function to_osv_dict(vuln::PackageVulnerability)
         # TODO: "versions" => registered_versions_within_the_ranges(vuln.pkg, vuln.ranges)
     )
 end
-to_osv_dict(rs::Dict{String,UpstreamRangeReview}) = to_toml_frontmatter(rs)
+to_osv_dict(rs::Dict{String,UpstreamRangeOverride}) = to_toml_frontmatter(rs)

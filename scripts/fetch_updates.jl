@@ -27,7 +27,7 @@ function write_pr_outputs(n, reset_fields)
             print(io, " The existing values in field(s) ", join("`" .* string.(reset_fields) .* "`", ", ", " and "),
                 " were recomputed, and updates were saved only when those fields changed.")
             if :affected in reset_fields
-                print(io, " Reviewed upstream ranges were preserved and reapplied to the affected packages.")
+                print(io, " Upstream range overrides were preserved and reapplied to the affected packages.")
             end
         end
         println(io, "\n")

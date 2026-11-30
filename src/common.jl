@@ -672,7 +672,7 @@ Given a path to a directory of published advisories, fetch updates for all advis
 
 This uses the originally published JLSEC as the starting point when the updates are `combine`d.
 Pass fields in `reset_fields` to recompute their values from the feeds. An `affected` reset
-reapplies the advisory's `jlsec_upstream_range_reviews`. When `reset_fields` is provided,
+reapplies the advisory's `jlsec_upstream_range_overrides`. When `reset_fields` is provided,
 only those fields are considered when deciding whether to save an update.
 """
 function fetch_updates_for_all_advisories!(; path=joinpath(@__DIR__, "..", "advisories", "published"), reset_fields = Symbol[])
@@ -837,25 +837,25 @@ function search_package(pkg, filter_results)
 end
 
 function should_propose_package_advisory(pkg, advisory, existing)
-    has_review = !isnothing(existing) && !isempty(existing.jlsec_upstream_range_reviews)
+    has_override = !isnothing(existing) && !isempty(existing.jlsec_upstream_range_overrides)
     matches_feed = pkg in vulnerable_packages(advisory)
-    (matches_feed || has_review) || return false
+    (matches_feed || has_override) || return false
     # Only consider advisories since Julia 1.0.
     minimum(x.published for x in advisory.jlsec_sources) > Dates.Date(2018,8,8) || return false
     isnothing(existing) && return is_valid(advisory)
 
-    if has_review
+    if has_override
         effective = merge_fetched_updates(existing, (advisory,))
         has_affected_package = matches_feed || pkg in vulnerable_packages(existing) || pkg in vulnerable_packages(effective)
         if has_affected_package
             Set(filter(is_vulnerable, effective.affected)) != Set(filter(is_vulnerable, existing.affected)) && return true
             !is_valid(advisory) && is_valid(existing) && return true
         end
-        ships_reviewed_component = any(pkg in packages_with_project(project)
-                                       for component in keys(existing.jlsec_upstream_range_reviews)
-                                       for project in upstream_projects_by_cpe(component))
-        (has_affected_package || ships_reviewed_component) || return false
-        reviewed_source_claims(effective) != reviewed_source_claims(existing) || return false
+        ships_component_with_override = any(pkg in packages_with_project(project)
+                                            for component in keys(existing.jlsec_upstream_range_overrides)
+                                            for project in upstream_projects_by_cpe(component))
+        (has_affected_package || ships_component_with_override) || return false
+        source_claims_for_overrides(effective) != source_claims_for_overrides(existing) || return false
         rejection = find_rejected(effective)
         isnothing(rejection) && return true
         _, entry = rejection

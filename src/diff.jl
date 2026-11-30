@@ -195,7 +195,7 @@ metadata improves, or when the ranges came from more than one source).
 function used_source(frontmatter)
     # Reviewed ranges can replace a feed's claim. Show the raw claims from every
     # source so a conflicting or newly corrected claim remains visible.
-    haskey(frontmatter, "jlsec_upstream_range_reviews") && return nothing
+    haskey(frontmatter, "jlsec_upstream_range_overrides") && return nothing
     target = Dict(string(e["pkg"]) => Set(string.(e["ranges"]))
                   for e in get(frontmatter, "affected", Any[]) if e isa AbstractDict)
     isempty(target) && return nothing
@@ -257,11 +257,11 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
     end
 
     has_components = !isempty(components) || !isempty(removed)
-    reviews = get(new, "jlsec_upstream_range_reviews", Dict())
-    headline = has_components || !isempty(reviews) ? " for upstream project(s):" : " for packages:"
+    overrides = get(new, "jlsec_upstream_range_overrides", Dict())
+    headline = has_components || !isempty(overrides) ? " for upstream project(s):" : " for packages:"
     println(io, "- ", mdcode(id), from, headline)
-    for (cpe, review) in sort!(collect(reviews); by=first)
-        println(io, "    - Reviewed upstream range for ", mdcode(cpe), ": ", ranges_str(review["reviewed_ranges"]))
+    for (cpe, override) in sort!(collect(overrides); by=first)
+        println(io, "    - Upstream range override for ", mdcode(cpe), ": ", ranges_str(override["reviewed_ranges"]))
     end
     if !has_components
         foreach(e -> pkgline(e, "    "), new_affected)
@@ -354,7 +354,7 @@ function print_advisory_diff(io::IO, spec; dir=pwd())
         end
 
         if !isequal(get(old, "affected", nothing), get(new, "affected", nothing)) ||
-           !isequal(get(old, "jlsec_upstream_range_reviews", nothing), get(new, "jlsec_upstream_range_reviews", nothing)) ||
+           !isequal(get(old, "jlsec_upstream_range_overrides", nothing), get(new, "jlsec_upstream_range_overrides", nothing)) ||
            !isequal(source_affected(old), source_affected(new))
             push!(version_changes, (advisory_id(f), old, new))
         end

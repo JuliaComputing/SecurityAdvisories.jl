@@ -396,7 +396,7 @@ function with_component_maps(f; projects, packages, versions=nothing)
     end
 end
 
-@testset "reviewed upstream ranges" begin
+@testset "upstream range overrides" begin
     using SecurityAdvisories: merge_fetched_updates, print_advisory_versions, should_propose_package_advisory,
                               to_osv_dict, to_toml_frontmatter, update
     component = "example:zstd"
@@ -407,7 +407,7 @@ end
     pkg, second_pkg, new_pkg = "Zstd_jll", "Zlib_jll", "Bzip2_jll"
     narrow_range = VR{VersionNumber}(">= 1.2.3+0, < 1.3.0+0")
     feed = Dict(alias => ["= 1.2.3"])
-    review = """
+    override = """
         [[affected]]
         pkg = "$pkg"
         ranges = [">= 1.2.1+0"]
@@ -416,30 +416,30 @@ end
         pkg = "$second_pkg"
         ranges = [">= 2.1.0+0"]
 
-        [jlsec_upstream_range_reviews."$component"]
+        [jlsec_upstream_range_overrides."$component"]
         reviewed_ranges = [">= 1.2.1"]
         reason = "The maintainer confirms earlier releases are affected."
         references = ["https://example.invalid/maintainer-advisory"]
         """
-    parsed = tryparse(Advisory, "```toml\n" * review * "```")
-    @test isnothing(tryparse(Advisory, "```toml\n" * replace(review, component => "no-vendor") * "```"))
+    parsed = tryparse(Advisory, "```toml\n" * override * "```")
+    @test isnothing(tryparse(Advisory, "```toml\n" * replace(override, component => "no-vendor") * "```"))
     original = Advisory(id="JLSEC-2025-9999", upstream=["CVE-2025-99999"], affected=parsed.affected,
-                        jlsec_upstream_range_reviews=parsed.jlsec_upstream_range_reviews,
+                        jlsec_upstream_range_overrides=parsed.jlsec_upstream_range_overrides,
                         jlsec_sources=[test_source(affected=feed)])
     fetched(ranges; affected=[PackageVulnerability(pkg, [narrow_range])], imported=DateTime(2026,2,1)) =
         Advisory(upstream=original.upstream, affected=affected,
                  jlsec_sources=[test_source(; imported, affected=ranges)])
     @test tryparse(Advisory, sprint(print, original)) == original
     osv = to_osv_dict(original)
-    @test osv["database_specific"]["upstream_range_reviews"][component]["reviewed_ranges"] == [">= 1.2.1"]
-    @test osv["database_specific"]["upstream_range_reviews"][component]["references"] ==
+    @test osv["database_specific"]["upstream_range_overrides"][component]["reviewed_ranges"] == [">= 1.2.1"]
+    @test osv["database_specific"]["upstream_range_overrides"][component]["references"] ==
         ["https://example.invalid/maintainer-advisory"]
     @test all(v -> !haskey(v, "database_specific"), osv["affected"])
-    reviewed_without_sources = Advisory(jlsec_upstream_range_reviews=parsed.jlsec_upstream_range_reviews)
-    @test !haskey(to_osv_dict(reviewed_without_sources), "withdrawn")
-    reviewed_without_sources.withdrawn = DateTime(2026, 4, 1)
-    reviewed_without_sources.modified = DateTime(2026, 5, 1)
-    @test to_osv_dict(reviewed_without_sources)["withdrawn"] == "2026-04-01T00:00:00Z"
+    override_without_sources = Advisory(jlsec_upstream_range_overrides=parsed.jlsec_upstream_range_overrides)
+    @test !haskey(to_osv_dict(override_without_sources), "withdrawn")
+    override_without_sources.withdrawn = DateTime(2026, 4, 1)
+    override_without_sources.modified = DateTime(2026, 5, 1)
+    @test to_osv_dict(override_without_sources)["withdrawn"] == "2026-04-01T00:00:00Z"
 
     versions = Dict(v * "+0" => Dict(project => [v], other_project => ["2.0.1"])
                     for v in ["1.2.0", "1.2.1", "1.2.3", "1.3.0"])
@@ -456,7 +456,7 @@ end
         @test !should_propose_package_advisory(second_pkg, same, original)
         @test update(original, same) === original
         @test Set(merge_fetched_updates(original, [same]; reset_fields=[:affected]).affected) == Set(original.affected)
-        @test isempty(merge_fetched_updates(original, [same]; reset_fields=[:jlsec_upstream_range_reviews]).jlsec_upstream_range_reviews)
+        @test isempty(merge_fetched_updates(original, [same]; reset_fields=[:jlsec_upstream_range_overrides]).jlsec_upstream_range_overrides)
 
         # Changed raw claims are still reported once, even if the effective range is unchanged.
         revised_feed = Dict(alias => ["< 1.3.0"])
@@ -465,20 +465,20 @@ end
         refreshed = update(original, changed)
         @test only(refreshed.jlsec_sources).affected == revised_feed
         @test Set(refreshed.affected) == Set(original.affected)
-        @test refreshed.jlsec_upstream_range_reviews == original.jlsec_upstream_range_reviews
+        @test refreshed.jlsec_upstream_range_overrides == original.jlsec_upstream_range_overrides
         @test !should_propose_package_advisory(pkg, changed, refreshed)
         @test isempty(recipe_update_candidates(refreshed))
 
-        # A claim can vanish without withdrawing an otherwise valid reviewed assessment.
+        # A claim can vanish while the override still identifies affected builds.
         missing_entry = fetched(Dict(); affected=PackageVulnerability[])
         @test should_propose_package_advisory(pkg, missing_entry, original)
         dropped = update(original, missing_entry)
         @test isnothing(dropped.withdrawn)
         report = sprint(print_advisory_versions, dropped, to_toml_frontmatter(original))
         @test occursin("**$alias**: claim removed by CVE-2025-99999 (was: `= 1.2.3`)", report)
-        @test occursin("Reviewed upstream range for `$component`: `>= 1.2.1`", report)
+        @test occursin("Upstream range override for `$component`: `>= 1.2.1`", report)
 
-        # A separate component and a package with no reviewed component remain effective.
+        # Other components and packages without overrides still use the feed.
         other_entry = PackageVulnerability("XZ_jll", [narrow_range])
         expanded = fetched(merge(feed, Dict(other => ["= 2.0.0"])); affected=[only(same.affected), other_entry])
         remapped = update(original, expanded)
@@ -494,7 +494,7 @@ end
         @test only(v for v in combined.affected if v.pkg == pkg).ranges ==
             [VR{VersionNumber}("*")]
 
-        # A newly mapped JLL uses the same upstream review, subject to package rejection.
+        # A newly mapped JLL uses the same upstream override, subject to package rejection.
         push!(packages[project], new_pkg)
         @test should_propose_package_advisory(new_pkg, same, original)
         @test PackageVulnerability(new_pkg, [VR{VersionNumber}(">= 2.1.0+0")]) in update(original, same).affected
@@ -508,13 +508,13 @@ end
             delete!(rejected, "CVE-2025-99999")
         end
 
-        # A fresh mapping can revise the Julia range while keeping the review.
+        # A fresh mapping can revise the Julia range while keeping the override.
         versions["1.2.0+1"] = Dict(project => ["1.2.1"], other_project => ["2.0.1"])
         @test should_propose_package_advisory(pkg, same, original)
         remapped_entry = only(v for v in update(original, same).affected if v.pkg == pkg)
         @test remapped_entry.ranges == [VR{VersionNumber}(">= 1.2.0+1")]
 
-        # When metadata shows there are no affected builds, keep the review for future
+        # When metadata shows there are no affected builds, keep the override for future
         # reprojection and stop reporting the package as affected.
         for components in Iterators.flatten((values(versions), values(second_versions)))
             components[project] = ["1.2.0"]
@@ -523,15 +523,15 @@ end
         no_affected = update(original, missing_entry)
         @test isnothing(no_affected.withdrawn)
         @test isempty(no_affected.affected)
-        @test no_affected.jlsec_upstream_range_reviews == original.jlsec_upstream_range_reviews
+        @test no_affected.jlsec_upstream_range_overrides == original.jlsec_upstream_range_overrides
         @test tryparse(Advisory, sprint(print, no_affected)) == no_affected
         no_affected_osv = to_osv_dict(no_affected)
         @test !haskey(no_affected_osv, "affected")
         @test !haskey(no_affected_osv, "withdrawn")
-        @test haskey(no_affected_osv["database_specific"], "upstream_range_reviews")
+        @test haskey(no_affected_osv["database_specific"], "upstream_range_overrides")
         @test !should_propose_package_advisory(pkg, missing_entry, no_affected)
 
-        # A change to the reviewed component's claim still matters with no affected Julia builds.
+        # A change to the overridden component's claim still matters with no affected Julia builds.
         no_build_matches = fetched(revised_feed; affected=PackageVulnerability[], imported=DateTime(2026,3,1))
         @test should_propose_package_advisory(pkg, no_build_matches, no_affected)
         @test !should_propose_package_advisory("XZ_jll", no_build_matches, no_affected)
@@ -549,7 +549,7 @@ end
         @test only(claim_update.jlsec_sources).affected == revised_feed
         @test !should_propose_package_advisory(pkg, no_build_matches, claim_update)
 
-        # Metadata can identify affected Julia builds for a reviewed advisory again.
+        # Metadata can identify affected Julia builds for this advisory again.
         versions["1.2.0+1"][project] = ["1.2.1"]
         @test should_propose_package_advisory(pkg, same, no_affected)
         @test !haskey(to_osv_dict(update(no_affected, same)), "withdrawn")

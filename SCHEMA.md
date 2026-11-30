@@ -17,28 +17,28 @@ Each advisory is canonically stored and edited as a Markdown file with TOML fron
         * Severities can contain the CVSS string itself
     * Additional fields whose names start with `jlsec_` are placed into OSV's `database_specific` with the prefix removed.
         * `jlsec_sources` records the databases from which the advisory was imported. For an advisory about an upstream component, each source's `affected` table maps `vendor:product` identifiers to the ranges the source reported in upstream versions.
-        * `jlsec_upstream_range_reviews` records [reviewed upstream ranges](#reviewed-upstream-ranges) keyed by component.
+        * `jlsec_upstream_range_overrides` records [upstream range overrides](#upstream-range-overrides) keyed by component.
 
-### Reviewed upstream ranges
+### Upstream range overrides
 
-Use the top-level `jlsec_upstream_range_reviews` table when evidence supports a correction to an upstream component's affected releases, including a translation from Git commits to releases. Use the same `vendor:product` identifiers as `jlsec_sources.affected`. OSV exports the table as `database_specific.upstream_range_reviews`.
+Use the top-level `jlsec_upstream_range_overrides` table when evidence supports a correction to an upstream component's affected releases, including a translation from Git commits to releases. Use the same `vendor:product` identifiers as `jlsec_sources.affected`. OSV exports the table as `database_specific.upstream_range_overrides`.
 
 ```toml
 [[affected]]
 pkg = "Example_jll"
 ranges = [">= 1.2.1+0"]
 
-[jlsec_upstream_range_reviews."example:libexample"]
+[jlsec_upstream_range_overrides."example:libexample"]
 reviewed_ranges = [">= 1.2.1"]
 reason = "The maintainer confirms the issue was introduced in 1.2.1 and has no released fix."
 references = ["https://example.invalid/maintainer-advisory"]
 ```
 
-`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. Searches and refreshes apply the review to all Julia packages that ship the component, using current component metadata to compute their Julia ranges. An explicit `affected` reset reapplies the review. The original claims remain in `jlsec_sources.affected`, so changes to those claims can be reviewed. Remove the review once the ordinary import gives the correct result.
+`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. Searches and refreshes apply the override to all Julia packages that ship the component, using current component metadata to compute their Julia ranges. An explicit `affected` reset reapplies the override. The original claims remain in `jlsec_sources.affected`, so reviewers can see changes to those claims. Remove the override once the ordinary import gives the correct result.
 
-`affected.ranges` uses Julia package versions. A patch applied to one JLL build requires a separate package assessment. For packages mapped from a reviewed component, refresh recomputes these ranges from component metadata.
+`affected.ranges` uses Julia package versions. A patch applied to one JLL build requires a separate package assessment. For packages mapped from a component with an override, refresh recomputes these ranges from component metadata.
 
-If a range review leaves a published advisory with no affected Julia packages, set its `withdrawn` date and keep the review. To reactivate the advisory after identifying affected builds, update `affected` and remove `withdrawn`.
+If a range override leaves a published advisory with no affected Julia packages, set its `withdrawn` date and keep the override. To reactivate the advisory after identifying affected builds, update `affected` and remove `withdrawn`.
 
 <details><summary>In practice, a valid JLSEC advisory looks like this:</summary>
 
