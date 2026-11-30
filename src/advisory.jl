@@ -334,23 +334,29 @@ function project_reviewed_ranges(entry::PackageVulnerability, sources)
         append!(ranges, convert_versions(package_project_version_map(entry.pkg, project), range))
     end
 
-    # Keep source selection for other projects. A feed's aliases for a reviewed
-    # project are replaced by the review regardless of which CPE spelling it used.
-    unreviewed = nothing
+    # Choose among feeds for each unreviewed project independently. A feed's
+    # aliases for a reviewed project are replaced regardless of CPE spelling.
+    unreviewed = Dict{String,PackageVulnerability}()
     for source in sort(sources; by=preferred_id_sort ∘ srcid)
-        components = [(project, versions) for (_, project, versions) in upstream_components(entry.pkg, source)
-                      if !haskey(reviewed, project)]
-        isempty(components) && continue
-        converted = VersionRange{VersionNumber}[]
-        for (project, versions) in components, version in versions
-            range = tryparse(VersionRange, version; project=chopprefix(project, "repology.org/project/"))
-            append!(converted, isnothing(range) ? [VersionRange{VersionNumber}("*")] :
-                    convert_versions(package_project_version_map(entry.pkg, project), range))
+        by_project = Dict{String,Vector{VersionRange{VersionNumber}}}()
+        for (_, project, versions) in upstream_components(entry.pkg, source)
+            haskey(reviewed, project) && continue
+            converted = get!(Vector{VersionRange{VersionNumber}}, by_project, project)
+            for version in versions
+                range = tryparse(VersionRange, version; project=chopprefix(project, "repology.org/project/"))
+                append!(converted, isnothing(range) ? [VersionRange{VersionNumber}("*")] :
+                        convert_versions(package_project_version_map(entry.pkg, project), range))
+            end
         end
-        candidate = PackageVulnerability(entry.pkg, merge_ranges(sort!(converted)))
-        unreviewed = isnothing(unreviewed) ? candidate : better_affected(unreviewed, candidate)
+        for (project, converted) in by_project
+            isempty(converted) && continue
+            candidate = PackageVulnerability(entry.pkg, merge_ranges(converted))
+            unreviewed[project] = better_affected(get(unreviewed, project, candidate), candidate)
+        end
     end
-    isnothing(unreviewed) || append!(ranges, unreviewed.ranges)
+    for candidate in values(unreviewed)
+        append!(ranges, candidate.ranges)
+    end
     if isempty(ranges)
         @warn "Reviewed upstream ranges no longer match any mapped package versions" package=entry.pkg
         return entry

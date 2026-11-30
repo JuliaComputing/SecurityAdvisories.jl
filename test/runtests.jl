@@ -464,6 +464,14 @@ end
         @test only(v for v in remapped.affected if v.pkg == second_pkg) == other_entry
         @test only(v for v in remapped.affected if v.pkg == pkg).ranges == [VR{VersionNumber}("*")]
 
+        # A feed with no affected builds for the other component cannot hide matches from another feed.
+        no_matches = fetched(merge(feed, Dict(other => ["= 2.9.0"])))
+        other_source = Advisory(upstream=original.upstream, jlsec_sources=[
+            test_source(id="GHSA-aaaa-bbbb-cccc", affected=Dict(other => ["= 2.0.0"])),
+        ])
+        @test only(merge_fetched_updates(original, [no_matches, other_source]).affected).ranges ==
+            [VR{VersionNumber}("*")]
+
         # A fresh mapping can revise the Julia range while keeping the review.
         versions["1.2.0+1"] = Dict(project => ["1.2.1"], other_project => ["2.0.1"])
         @test should_propose_package_advisory(pkg, same, original)
