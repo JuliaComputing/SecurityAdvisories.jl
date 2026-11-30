@@ -191,9 +191,9 @@ There is just one place where we differ:
     jlsec_overridden_affected::OrderedDict{String, Vector{String}} = OrderedDict{String, Vector{String}}()
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
     function Advisory(args...)
-        a = new(args...)
-        a.jlsec_overridden_affected = sorted_upstream_affected(a.jlsec_overridden_affected)
-        return a
+        # Normalize before `new` converts the field: an unordered Dict can't convert to an OrderedDict
+        i = Base.fieldindex(Advisory, :jlsec_overridden_affected)
+        return new(ntuple(j -> j == i ? sorted_upstream_affected(args[j]) : args[j], length(args))...)
     end
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
