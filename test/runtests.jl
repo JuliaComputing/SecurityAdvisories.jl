@@ -514,20 +514,19 @@ end
         remapped_entry = only(v for v in update(original, same).affected if v.pkg == pkg)
         @test remapped_entry.ranges == [VR{VersionNumber}(">= 1.2.0+1")]
 
-        # When metadata shows there are no affected builds, keep the override for future
-        # reprojection and stop reporting the package as affected.
+        # When metadata shows there are no affected builds, keep the override and withdraw the advisory.
         for components in Iterators.flatten((values(versions), values(second_versions)))
             components[project] = ["1.2.0"]
         end
         @test should_propose_package_advisory(pkg, missing_entry, original)
         no_affected = update(original, missing_entry)
-        @test isnothing(no_affected.withdrawn)
+        @test !isnothing(no_affected.withdrawn)
         @test isempty(no_affected.affected)
         @test no_affected.jlsec_upstream_range_overrides == original.jlsec_upstream_range_overrides
         @test tryparse(Advisory, sprint(print, no_affected)) == no_affected
         no_affected_osv = to_osv_dict(no_affected)
         @test !haskey(no_affected_osv, "affected")
-        @test !haskey(no_affected_osv, "withdrawn")
+        @test haskey(no_affected_osv, "withdrawn")
         @test haskey(no_affected_osv["database_specific"], "upstream_range_overrides")
         @test !should_propose_package_advisory(pkg, missing_entry, no_affected)
 
@@ -549,10 +548,15 @@ end
         @test only(claim_update.jlsec_sources).affected == revised_feed
         @test !should_propose_package_advisory(pkg, no_build_matches, claim_update)
 
-        # Metadata can identify affected Julia builds for this advisory again.
+        @test claim_update.withdrawn == no_affected.withdrawn
+
+        # Metadata can identify affected Julia builds for this advisory again. This is proposed
+        # for review, but reactivating it (removing `withdrawn`) is left to a human.
         versions["1.2.0+1"][project] = ["1.2.1"]
         @test should_propose_package_advisory(pkg, same, no_affected)
-        @test !haskey(to_osv_dict(update(no_affected, same)), "withdrawn")
+        revived = update(no_affected, same)
+        @test SecurityAdvisories.is_vulnerable(revived)
+        @test revived.withdrawn == no_affected.withdrawn
     end
 end
 

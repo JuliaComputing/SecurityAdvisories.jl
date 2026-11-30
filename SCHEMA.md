@@ -36,9 +36,9 @@ references = ["https://example.invalid/maintainer-advisory"]
 
 `reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. Searches and refreshes apply the override to all Julia packages that ship the component, using current component metadata to compute their Julia ranges. An explicit `affected` reset reapplies the override. The original claims remain in `jlsec_sources.affected`, so reviewers can see changes to those claims. Remove the override once the ordinary import gives the correct result.
 
-`affected.ranges` uses Julia package versions. A patch applied to one JLL build requires a separate package assessment. For packages mapped from a component with an override, refresh recomputes these ranges from component metadata.
+`affected.ranges` uses Julia package versions. For every package that ships a component with an override, searches and refreshes recompute these ranges from the override and component metadata, so hand edits to those entries do not persist. To exclude such a package entirely, delete its `affected` entry and list it under the advisory's `packages` in [`rejected.toml`](CONTRIBUTING.md#rejecting-an-upstream-advisory); a rejection keeps a package from being added, but doesn't remove a published entry. A patch that fixes only some builds of a package can't be recorded while the override is in place.
 
-If a range override leaves no affected Julia packages, reject an unpublished advisory entirely through the [`rejected.toml` mechanism](CONTRIBUTING.md#rejecting-an-upstream-advisory). If the advisory was already published, set its `withdrawn` field. To reactivate a withdrawn advisory after identifying affected builds, update `affected` and remove `withdrawn`.
+If a range override leaves no affected Julia packages, reject an unpublished advisory entirely through the [`rejected.toml` mechanism](CONTRIBUTING.md#rejecting-an-upstream-advisory). A refresh withdraws an already-published advisory automatically by setting its `withdrawn` field. If metadata later identifies affected builds again, the refresh repopulates `affected` but leaves `withdrawn` in place; to reactivate the advisory, review `affected` and remove `withdrawn`.
 
 <details><summary>In practice, a valid JLSEC advisory looks like this:</summary>
 

@@ -466,8 +466,8 @@ function update(original::Advisory, updates::Advisory; filter_rejected=true)
     if (!is_valid(updates) && is_valid(original)) ||
        (!is_vulnerable(updates) && is_vulnerable(original) && !has_upstream_override)
         # Sometimes the new updates are rejected but haven't set a withdrawn date (typically from NVD)
-        # A feed that finds no affected builds is also a withdrawal unless an override
-        # determines package eligibility. An override may match builds again as metadata changes.
+        # A feed that finds no affected builds is also a withdrawal unless an override determines
+        # package eligibility; `merge_fetched_updates` withdraws those based on the overridden result.
         result.withdrawn = Dates.now(Dates.UTC)
     end
     original ≈ result && return original # No need to update if nothing relevant changed
@@ -501,6 +501,10 @@ function merge_fetched_updates(original::Advisory, updates; reset_fields=Symbol[
     result.affected = vcat(filter(v -> v.pkg ∉ packages && v.pkg ∉ frozen, result.affected),
                            filter(v -> v.pkg in frozen, original.affected),
                            filter(is_vulnerable, projected))
+    if !is_vulnerable(result) && is_vulnerable(original) && isnothing(result.withdrawn)
+        # The override leaves no affected builds. Reactivating a withdrawn advisory is a manual decision.
+        result.withdrawn = Dates.now(Dates.UTC)
+    end
     return result
 end
 
