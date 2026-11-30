@@ -187,7 +187,6 @@ There is just one place where we differ:
     references::Vector{Reference} = Reference[]
     credits::Vector{Credit} = Credit[]
     ## JLSEC database_specific fields:
-    # Upstream claims (in the shape of a source's `affected`) that the published `affected` overrides
     jlsec_overridden_affected::OrderedDict{String, Vector{String}} = OrderedDict{String, Vector{String}}()
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
     function Advisory(args...)
