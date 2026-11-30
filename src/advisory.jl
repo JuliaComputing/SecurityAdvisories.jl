@@ -185,6 +185,8 @@ There is just one place where we differ:
     references::Vector{Reference} = Reference[]
     credits::Vector{Credit} = Credit[]
     ## JLSEC database_specific fields:
+    # Upstream claims (in the shape of a source's `affected`) that the published `affected` overrides
+    jlsec_overridden_affected::Dict{String, Vector{String}} = Dict{String, Vector{String}}()
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
@@ -215,6 +217,7 @@ function Base.:≈(a::Advisory, b::Advisory)
         Set((v.pkg, v.ranges) for v in a.affected) == Set((v.pkg, v.ranges) for v in b.affected) &&
         Set(a.references) == Set(b.references) &&
         Set(a.credits) == Set(b.credits) &&
+        overridden_claims(a) == overridden_claims(b) &&
         Set((src.id, src.published, src.url, src.affected) for src in a.jlsec_sources) ==
         Set((src.id, src.published, src.url, src.affected) for src in b.jlsec_sources)
 end
@@ -339,6 +342,27 @@ function is_valid(a::Advisory)
     return all(!isnothing(src.published) for src in a.jlsec_sources) && !is_disputed(a) && !is_rejected(a) && isnothing(a.withdrawn)
 end
 
+overridden_claims(a::Advisory) = Dict(vp => Set(ranges) for (vp, ranges) in a.jlsec_overridden_affected)
+
+"""
+    drop_overridden_affected!(updates::Advisory, overridden)
+
+Remove the entries of `updates.affected` that come only from upstream claims that a human
+reviewed and overrode, as recorded in an existing advisory's `jlsec_overridden_affected`.
+A claim matches when a source of `updates` lists exactly the overridden ranges for that
+`"vendor:product"` component; a changed claim no longer matches and is considered anew.
+"""
+function drop_overridden_affected!(updates::Advisory, overridden)
+    isempty(overridden) && return updates
+    claims = [(vp, Set(ranges)) for src in updates.jlsec_sources for (vp, ranges) in src.affected]
+    is_overridden((vp, ranges)) = haskey(overridden, vp) && Set(overridden[vp]) == ranges
+    filter!(updates.affected) do entry
+        from = filter(((vp, _),) -> entry.pkg in packages_with_upstream_component(vp), claims)
+        isempty(from) || !all(is_overridden, from)
+    end
+    return updates
+end
+
 """
     update(original::Advisory, updates::Advisory)
 
@@ -400,6 +424,8 @@ end
 Take two advisories and combine their information, preferring the first argument when it is unclear which is better
 """
 function combine(a::Advisory, b::Advisory)
+    # Upstream claims that were overridden in `a` shouldn't alter its reviewed ranges
+    isempty(a.jlsec_overridden_affected) || (b = drop_overridden_affected!(deepcopy(b), a.jlsec_overridden_affected))
     known_to_be_upstream = false
     if isempty(intersect(a.aliases, b.aliases)) && isempty(intersect(a.upstream, b.upstream))
         if !isempty(intersect(union(a.aliases, a.upstream), union(b.aliases, b.upstream)))
@@ -462,6 +488,7 @@ function combine(a::Advisory, b::Advisory)
         end,
         references = union(a.references, b.references),
         credits = union(a.credits, b.credits),
+        jlsec_overridden_affected = merge(b.jlsec_overridden_affected, a.jlsec_overridden_affected),
         jlsec_sources = sources,
     )
 end
@@ -519,6 +546,7 @@ function to_toml_frontmatter(a::Advisory)
         string(f) => to_toml_frontmatter(
             f == :affected ? filter(is_vulnerable, getproperty(a, f)) : # Skip (empty) non-vulnerabilities
             f in (:aliases, :upstream, :related) ? sort(getproperty(a, f), by=preferred_id_sort) : # Ensure lists of ids are sorted by preferred_id_sort
+            f == :jlsec_overridden_affected ? OrderedDict(k => sort(v) for (k, v) in sort(collect(a.jlsec_overridden_affected), by=first)) :
             getproperty(a, f))
         for f in fieldnames(Advisory) if
             is_populated(getproperty(a, f)) && (f ∉ (:summary, :details))) # Summary and details are not frontmatter
