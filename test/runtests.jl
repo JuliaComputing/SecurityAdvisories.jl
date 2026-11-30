@@ -601,6 +601,24 @@ end
             end
         end
 
+        # Rejections also keep feed-only packages outside the override from being added
+        both = Dict("example:zstd" => ["= 1.1.0"], "example:other" => ["= 2.0.0"])
+        with_other = advisory(; overrides=original.jlsec_upstream_range_overrides, claims=both, affected=[published_A])
+        rejected["CVE-2025-99999"] = Dict("packages" => [B])
+        try
+            merged = merge_fetched_updates(with_other, [fetched(both, [published_A, feed_B])])
+            @test merged.affected == [published_A]
+        finally
+            delete!(rejected, "CVE-2025-99999")
+        end
+
+        # An override with no affected builds withdraws the advisory, keeping an existing date
+        # through a `withdrawn` reset
+        unaffected = advisory(; overrides=Dict("example:zstd" => override([">= 9.0"])), claims, affected=PackageVulnerability[])
+        @test !isnothing(merge_fetched_updates(unaffected, [same]).withdrawn)
+        unaffected.withdrawn = DateTime(2026, 4, 1)
+        @test merge_fetched_updates(unaffected, [same]; reset_fields=[:withdrawn]).withdrawn == DateTime(2026, 4, 1)
+
         # Conflicting overrides on aliases of one project keep only its packages' published ranges
         both_claims = Dict("example:zstd" => ["= 1.0.0"], "example:other" => ["= 2.0.0"])
         conflicted = advisory(; overrides=Dict("example:zstd" => override([">= 1.1.0"]),
@@ -611,13 +629,14 @@ end
         @test pkgentry(merged, B) == feed_B
         @test recipe_update_candidates(conflicted) isa Vector
 
-        # An unmapped override that some source claims can't apply to any package
-        unmapped_claims = merge(both_claims, Dict("example:unmapped" => ["*"]))
+        # An unmapped override keeps published entries, even those no source reaches anymore
+        # (as after metadata loses the component's mapping), through an `affected` reset. It may
+        # be meant for any claimed component, so their packages aren't added either.
+        other_claims = Dict("example:other" => ["= 2.0.0"])
         unmapped = advisory(; overrides=Dict("example:unmapped" => override([">= 1.0.0"])),
-                            claims=unmapped_claims, affected=[published_A])
-        merged = merge_fetched_updates(unmapped, [fetched(unmapped_claims, [feed_A, feed_B])])
-        @test pkgentry(merged, A) == feed_A
-        @test pkgentry(merged, B) == feed_B
+                            claims=other_claims, affected=[published_A])
+        merged = merge_fetched_updates(unmapped, [fetched(other_claims, [feed_B])]; reset_fields=[:affected])
+        @test merged.affected == [published_A]
 
         # An unmapped override that no source claims may be meant for any claimed component
         unclaimed = advisory(; overrides=Dict("example:unmapped" => override([">= 1.0.0"])),

@@ -314,9 +314,9 @@ unresolved project should keep their published entries until a human resolves th
 
 * Overrides on two CPE aliases of the same project with different ranges conflict, so only that
   project is unresolved.
-* An override whose component maps to no project has nothing to apply to if a source claims that
-  same component (the feeds can't map it to packages either). Otherwise it may be meant for
-  one of the sources' components under another name, so all of the sources' projects are unresolved.
+* An override whose component maps to no project may be meant for any of the sources' components
+  (for example, after metadata loses that component's mapping), so all of the sources' projects are
+  unresolved. Callers should also keep the published entries of packages that no source still reaches.
 """
 function upstream_overrides_by_project(overrides, sources)
     ranges_by_project = Dict{String,Vector{String}}()
@@ -325,8 +325,7 @@ function upstream_overrides_by_project(overrides, sources)
     for (component, override) in sort!(collect(overrides); by=first)
         projects = upstream_projects_by_cpe(component)
         if isempty(projects)
-            @warn "Could not identify a project for an upstream range override" component
-            lowercase(component) in claimed && continue
+            @warn "Could not identify a project for an upstream range override; keeping published ranges" component
             union!(unresolved, (p for vp in claimed for p in upstream_projects_by_cpe(vp)))
         end
         for project in projects
@@ -484,27 +483,39 @@ end
 function merge_fetched_updates(original::Advisory, updates; reset_fields=Symbol[], filter_rejected=true)
     advisory = Advisory(; (f => getfield(original, f) for f in fieldnames(Advisory) if f ∉ reset_fields)...)
     result = foldl(combine, updates; init=advisory)
-    isempty(result.jlsec_upstream_range_overrides) && return result
-    overrides_by_project, unresolved = upstream_overrides_by_project(result.jlsec_upstream_range_overrides, result.jlsec_sources)
+    has_overrides = !isempty(result.jlsec_upstream_range_overrides)
+    has_overrides && apply_upstream_range_overrides!(result, original)
+    if filter_rejected
+        # A rejection keeps packages from being added, but doesn't retract published entries
+        rejection = find_rejected(result)
+        if !isnothing(rejection)
+            entry = last(rejection)
+            published = Set(v.pkg for v in original.affected)
+            filter!(v -> v.pkg in published || (haskey(entry, "packages") && v.pkg ∉ entry["packages"]), result.affected)
+        end
+    end
+    if has_overrides && !is_vulnerable(result) && isnothing(result.withdrawn)
+        # The override leaves no affected builds, so the advisory is withdrawn, keeping the original date
+        # through a `withdrawn` reset. Reactivating a withdrawn advisory is a manual decision.
+        result.withdrawn = something(original.withdrawn, Dates.now(Dates.UTC))
+    end
+    return result
+end
+
+function apply_upstream_range_overrides!(result::Advisory, original::Advisory)
+    overrides = result.jlsec_upstream_range_overrides
+    overrides_by_project, unresolved = upstream_overrides_by_project(overrides, result.jlsec_sources)
     # An unresolved override makes feed-only ranges unsafe to publish for the packages it may cover
     frozen = Set(pkg for project in unresolved for pkg in packages_with_project(project))
+    if any(isempty ∘ upstream_projects_by_cpe, keys(overrides))
+        # An unmapped override may cover packages that no source reaches anymore
+        union!(frozen, (v.pkg for v in original.affected))
+    end
     packages = setdiff(Set(pkg for project in keys(overrides_by_project) for pkg in packages_with_project(project)), frozen)
     projected = [project_overridden_ranges(pkg, result.jlsec_sources, overrides_by_project) for pkg in sort!(collect(packages))]
-    if filter_rejected
-        # A rejection keeps newly projected packages out, but doesn't retract published entries;
-        # those are withdrawn or edited by hand
-        rejection = find_rejected(result)
-        published = Set(v.pkg for v in original.affected)
-        rejected(pkg) = !isnothing(rejection) && (!haskey(last(rejection), "packages") || pkg in last(rejection)["packages"])
-        filter!(v -> v.pkg in published || !rejected(v.pkg), projected)
-    end
     result.affected = vcat(filter(v -> v.pkg ∉ packages && v.pkg ∉ frozen, result.affected),
                            filter(v -> v.pkg in frozen, original.affected),
                            filter(is_vulnerable, projected))
-    if !is_vulnerable(result) && is_vulnerable(original) && isnothing(result.withdrawn)
-        # The override leaves no affected builds. Reactivating a withdrawn advisory is a manual decision.
-        result.withdrawn = Dates.now(Dates.UTC)
-    end
     return result
 end
 

@@ -107,6 +107,12 @@ jobs:
         SOURCE=$(git rev-parse HEAD)
         REF=refs/remotes/origin/generated/osv
         if ! git show-ref --verify --quiet "$REF"; then
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            # The canonical export can't serve as a publication baseline: its modified
+            # timestamps need not match this repository's history
+            echo "::error::$REF does not exist; create a generated/osv branch before publishing from this repository"
+            exit 1
+          fi
           # Forks may carry main without the generated publication branch.
           REF=refs/remotes/julialang/generated/osv
           git fetch --no-tags https://github.com/JuliaLang/SecurityAdvisories.jl "refs/heads/generated/osv:$REF"
