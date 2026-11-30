@@ -15,27 +15,30 @@ Each advisory is canonically stored and edited as a Markdown file with TOML fron
         * Credits can use a shorthand `"Author Name <author@example.com>"` for the common cases where no credit type is assigned and there is only one email-based contact method
         * References can contain URLs directly; these become `WEB` reference types
         * Severities can contain the CVSS string itself
-    * Any additional fields whose names start with `jlsec_` are placed into `database_specific` (with the prefix removed). Currently there is only one supported database specific field, `jlsec_sources`, which stores information about the database(s) from which the advisory was imported (if imported). When an advisory was identified through an upstream (non-Julia) component — like the libraries that `_jll` packages provide — each source entry additionally lists its affected components in its own `affected` table, mapping each matched `"vendor:product"` identifier to that component's vulnerable ranges, verbatim in the source's own version numbers (e.g. `"lapack_project:lapack" = ["<= 3.10.0"]`).
-    * Each `affected` entry can have its own `jlsec_upstreams` table, exported as `affected[].database_specific.upstreams`. See [reviewed upstream ranges](#reviewed-upstream-ranges).
+    * Additional fields whose names start with `jlsec_` are placed into OSV's `database_specific` with the prefix removed.
+        * `jlsec_sources` records the databases from which the advisory was imported. For an advisory about an upstream component, each source's `affected` table maps `vendor:product` identifiers to the ranges the source reported in upstream versions.
+        * `jlsec_upstream_range_reviews` records [reviewed upstream ranges](#reviewed-upstream-ranges) keyed by component.
 
 ### Reviewed upstream ranges
 
-Use `jlsec_upstreams` when evidence supports a correction to a component's affected releases for this Julia package, including a translation from Git commits to releases. It is keyed by the same `vendor:product` identifiers as `jlsec_sources.affected`.
+Use the top-level `jlsec_upstream_range_reviews` table when evidence supports a correction to an upstream component's affected releases, including a translation from Git commits to releases. Use the same `vendor:product` identifiers as `jlsec_sources.affected`. OSV exports the table as `database_specific.upstream_range_reviews`.
 
 ```toml
 [[affected]]
 pkg = "Example_jll"
 ranges = [">= 1.2.1+0"]
 
-[affected.jlsec_upstreams."example:libexample"]
+[jlsec_upstream_range_reviews."example:libexample"]
 reviewed_ranges = [">= 1.2.1"]
 reason = "The maintainer confirms the issue was introduced in 1.2.1 and has no released fix."
 references = ["https://example.invalid/maintainer-advisory"]
 ```
 
-`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. In automated searches and refreshes, including an explicit `affected` reset, the review takes precedence for that component in this package, and JLSEC recomputes the Julia ranges using current component metadata. The feed's claims are still stored in `jlsec_sources.affected`, so changes to those claims can be reviewed. Remove the review once the ordinary import gives the correct result.
+`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. Searches and refreshes apply the review to all Julia packages that ship the component, using current component metadata to compute their Julia ranges. An explicit `affected` reset reapplies the review. The original claims remain in `jlsec_sources.affected`, so changes to those claims can be reviewed. Remove the review once the ordinary import gives the correct result.
 
-`affected.ranges` uses Julia package versions. Build-specific details such as a patch applied to one JLL build should be assessed in Julia package versions.
+`affected.ranges` uses Julia package versions. A patch applied to one JLL build requires a separate package assessment. For packages mapped from a reviewed component, refresh recomputes these ranges from component metadata.
+
+If the review maps to no affected packages, JLSEC retains the review for future refreshes and exports the OSV record as withdrawn until an affected package is identified.
 
 <details><summary>In practice, a valid JLSEC advisory looks like this:</summary>
 

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       reset_fields:
-        description: 'Comma- or space-separated advisory fields to recompute from the feeds, preserving affected.jlsec_upstreams reviews'
+        description: 'Comma- or space-separated advisory fields to recompute. Affected ranges still use any advisory-wide upstream range reviews.'
         type: string
         default: ''
 
