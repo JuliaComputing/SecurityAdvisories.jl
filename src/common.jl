@@ -854,8 +854,12 @@ function should_propose_package_advisory(pkg, advisory, existing)
         ships_reviewed_component = any(pkg in packages_with_project(project)
                                        for component in keys(existing.jlsec_upstream_range_reviews)
                                        for project in upstream_projects_by_cpe(component))
-        return (has_affected_package || ships_reviewed_component) &&
-            reviewed_source_claims(effective) != reviewed_source_claims(existing)
+        (has_affected_package || ships_reviewed_component) || return false
+        reviewed_source_claims(effective) != reviewed_source_claims(existing) || return false
+        rejection = find_rejected(effective)
+        isnothing(rejection) && return true
+        _, entry = rejection
+        return haskey(entry, "packages") && pkg ∉ entry["packages"]
     end
 
     vuln_with_upper_bound(v) = has_upper_bound(v) && is_vulnerable(v)

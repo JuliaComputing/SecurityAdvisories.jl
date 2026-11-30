@@ -530,6 +530,15 @@ end
         no_build_matches = fetched(revised_feed; affected=PackageVulnerability[], imported=DateTime(2026,3,1))
         @test should_propose_package_advisory(pkg, no_build_matches, no_affected)
         @test !should_propose_package_advisory("XZ_jll", no_build_matches, no_affected)
+        try
+            rejected["CVE-2025-99999"] = Dict("packages" => [pkg])
+            @test !should_propose_package_advisory(pkg, no_build_matches, no_affected)
+            @test should_propose_package_advisory(second_pkg, no_build_matches, no_affected)
+            rejected["CVE-2025-99999"] = Dict("reason" => "No affected Julia packages")
+            @test !should_propose_package_advisory(second_pkg, no_build_matches, no_affected)
+        finally
+            delete!(rejected, "CVE-2025-99999")
+        end
         claim_update = update(no_affected, no_build_matches)
         @test isempty(claim_update.affected)
         @test only(claim_update.jlsec_sources).affected == revised_feed
