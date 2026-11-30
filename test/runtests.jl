@@ -435,6 +435,8 @@ end
     @test osv["database_specific"]["upstream_range_reviews"][component]["references"] ==
         ["https://example.invalid/maintainer-advisory"]
     @test all(v -> !haskey(v, "database_specific"), osv["affected"])
+    reviewed_without_sources = Advisory(jlsec_upstream_range_reviews=parsed.jlsec_upstream_range_reviews)
+    @test to_osv_dict(reviewed_without_sources)["withdrawn"] == to_osv_dict(reviewed_without_sources.modified)
 
     versions = Dict(v * "+0" => Dict(project => [v], other_project => ["2.0.1"])
                     for v in ["1.2.0", "1.2.1", "1.2.3", "1.3.0"])

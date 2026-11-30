@@ -807,7 +807,7 @@ function to_osv_dict(s::AdvisorySource)
     return OrderedDict(string(f) => to_osv_dict(source_field(s, f)) for f in fieldnames(AdvisorySource) if is_populated(getfield(s, f)))
 end
 function to_osv_dict(a::Advisory)
-    d = OrderedDict(k => to_osv_dict(v) for (k,v) in osv_pairs(a) if is_populated(v))
+    d = OrderedDict{String,Any}(k => to_osv_dict(v) for (k,v) in osv_pairs(a) if is_populated(v))
     if needs_osv_withdrawal(a)
         # An OSV record without affected builds must be withdrawn. Keep the JLSEC
         # review active so a later metadata update can map it to new builds.
