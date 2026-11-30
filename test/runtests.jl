@@ -546,23 +546,10 @@ end
         @test only(claim_update.jlsec_sources).affected == revised_feed
         @test !should_propose_package_advisory(pkg, no_build_matches, claim_update)
 
-        # The stored withdrawal date survives a round trip and later edits.
-        first_withdrawal = DateTime(2026,4,1)
-        later_edit = DateTime(2026,5,1)
-        no_affected.jlsec_no_affected_since = first_withdrawal
-        published = tryparse(Advisory, sprint(print, no_affected))
-        edited = update(published, no_build_matches)
-        edited.modified = later_edit
-        @test to_osv_dict(edited)["withdrawn"] == to_osv_dict(first_withdrawal)
-        @test to_osv_dict(edited)["modified"] == to_osv_dict(later_edit)
-
         # An OSV-only withdrawal ends when metadata identifies affected Julia builds again.
         versions["1.2.0+1"][project] = ["1.2.1"]
-        @test should_propose_package_advisory(pkg, same, edited)
-        @test !haskey(to_osv_dict(update(edited, same)), "withdrawn")
-
-        edited.withdrawn = later_edit
-        @test to_osv_dict(edited)["withdrawn"] == to_osv_dict(later_edit)
+        @test should_propose_package_advisory(pkg, same, no_affected)
+        @test !haskey(to_osv_dict(update(no_affected, same)), "withdrawn")
     end
 end
 

@@ -71,17 +71,6 @@ function main()
             advisory.modified = now
             updated = true
         end
-        no_affected_since = if isnothing(advisory.withdrawn) && !isempty(advisory.jlsec_upstream_range_reviews) &&
-                               !SecurityAdvisories.is_vulnerable(advisory)
-            something(advisory.jlsec_no_affected_since, now)
-        else
-            nothing
-        end
-        if advisory.jlsec_no_affected_since != no_affected_since
-            advisory.jlsec_no_affected_since = no_affected_since
-            advisory.modified = now
-            updated = true
-        end
         if isnothing(advisory.published) || abs(advisory.published - git_published) > Dates.Day(1)
             error("$file: Computed published ($git_published) is far away from existing $(advisory.published)")
         end
