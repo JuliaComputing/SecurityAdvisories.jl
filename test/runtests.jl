@@ -526,6 +526,15 @@ end
         @test haskey(no_affected_osv["database_specific"], "upstream_range_reviews")
         @test !should_propose_package_advisory(pkg, missing_entry, no_affected)
 
+        # A change to the reviewed component's claim still matters with no affected Julia builds.
+        no_build_matches = fetched(revised_feed; affected=PackageVulnerability[])
+        @test should_propose_package_advisory(pkg, no_build_matches, no_affected)
+        @test !should_propose_package_advisory("XZ_jll", no_build_matches, no_affected)
+        claim_update = update(no_affected, no_build_matches)
+        @test isempty(claim_update.affected)
+        @test only(claim_update.jlsec_sources).affected == revised_feed
+        @test !should_propose_package_advisory(pkg, no_build_matches, claim_update)
+
         # An OSV-only withdrawal ends when metadata identifies affected Julia builds again.
         versions["1.2.0+1"][project] = ["1.2.1"]
         @test should_propose_package_advisory(pkg, same, no_affected)

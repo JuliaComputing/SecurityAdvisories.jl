@@ -846,10 +846,16 @@ function should_propose_package_advisory(pkg, advisory, existing)
 
     if has_review
         effective = merge_fetched_updates(existing, (advisory,))
-        (matches_feed || pkg in vulnerable_packages(existing) || pkg in vulnerable_packages(effective)) || return false
-        Set(filter(is_vulnerable, effective.affected)) != Set(filter(is_vulnerable, existing.affected)) && return true
-        reviewed_source_claims(effective) != reviewed_source_claims(existing) && return true
-        return !is_valid(advisory) && is_valid(existing)
+        has_affected_package = matches_feed || pkg in vulnerable_packages(existing) || pkg in vulnerable_packages(effective)
+        if has_affected_package
+            Set(filter(is_vulnerable, effective.affected)) != Set(filter(is_vulnerable, existing.affected)) && return true
+            !is_valid(advisory) && is_valid(existing) && return true
+        end
+        ships_reviewed_component = any(pkg in packages_with_project(project)
+                                       for component in keys(existing.jlsec_upstream_range_reviews)
+                                       for project in upstream_projects_by_cpe(component))
+        return (has_affected_package || ships_reviewed_component) &&
+            reviewed_source_claims(effective) != reviewed_source_claims(existing)
     end
 
     vuln_with_upper_bound(v) = has_upper_bound(v) && is_vulnerable(v)
