@@ -436,7 +436,10 @@ end
         ["https://example.invalid/maintainer-advisory"]
     @test all(v -> !haskey(v, "database_specific"), osv["affected"])
     reviewed_without_sources = Advisory(jlsec_upstream_range_reviews=parsed.jlsec_upstream_range_reviews)
-    @test to_osv_dict(reviewed_without_sources)["withdrawn"] == to_osv_dict(reviewed_without_sources.modified)
+    @test !haskey(to_osv_dict(reviewed_without_sources), "withdrawn")
+    reviewed_without_sources.withdrawn = DateTime(2026, 4, 1)
+    reviewed_without_sources.modified = DateTime(2026, 5, 1)
+    @test to_osv_dict(reviewed_without_sources)["withdrawn"] == "2026-04-01T00:00:00Z"
 
     versions = Dict(v * "+0" => Dict(project => [v], other_project => ["2.0.1"])
                     for v in ["1.2.0", "1.2.1", "1.2.3", "1.3.0"])
@@ -524,7 +527,7 @@ end
         @test tryparse(Advisory, sprint(print, no_affected)) == no_affected
         no_affected_osv = to_osv_dict(no_affected)
         @test !haskey(no_affected_osv, "affected")
-        @test no_affected_osv["withdrawn"] == to_osv_dict(no_affected.modified)
+        @test !haskey(no_affected_osv, "withdrawn")
         @test haskey(no_affected_osv["database_specific"], "upstream_range_reviews")
         @test !should_propose_package_advisory(pkg, missing_entry, no_affected)
 
@@ -546,7 +549,7 @@ end
         @test only(claim_update.jlsec_sources).affected == revised_feed
         @test !should_propose_package_advisory(pkg, no_build_matches, claim_update)
 
-        # An OSV-only withdrawal ends when metadata identifies affected Julia builds again.
+        # Metadata can identify affected Julia builds for a reviewed advisory again.
         versions["1.2.0+1"][project] = ["1.2.1"]
         @test should_propose_package_advisory(pkg, same, no_affected)
         @test !haskey(to_osv_dict(update(no_affected, same)), "withdrawn")
