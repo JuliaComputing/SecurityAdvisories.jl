@@ -106,6 +106,11 @@ jobs:
       run: |
         SOURCE=$(git rev-parse HEAD)
         REF=refs/remotes/origin/generated/osv
+        if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git show-ref --verify --quiet "$REF"; then
+          # Forks may carry main without the generated publication branch.
+          REF=refs/remotes/julialang/generated/osv
+          git fetch --no-tags https://github.com/JuliaLang/SecurityAdvisories.jl "refs/heads/generated/osv:$REF"
+        fi
         export GIT_WORK_TREE="$PWD/osv"
         export GIT_INDEX_FILE="$RUNNER_TEMP/osv.index"
         git read-tree "$REF"
@@ -120,11 +125,13 @@ jobs:
           COMMIT=$(git commit-tree "$TREE" -p "$REF" -m "[automated] export $GITHUB_REF_NAME@($SOURCE)")
         fi
         echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+        echo "base_ref=$REF" >> "$GITHUB_OUTPUT"
 
     - name: Confirm OSV modified timestamps
       shell: bash
       env:
         OSV_COMMIT: ${{ steps.prepare_osv.outputs.commit }}
+        OSV_BASE_REF: ${{ steps.prepare_osv.outputs.base_ref }}
       run: |
         while IFS= read -r -d '' json_file; do
           git_path=${json_file#./osv/}
@@ -134,7 +141,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             # Timestamps are finalized when changes land on main, so a dry run
             # can only check that changed content comes with a newer stamp
-            old_json=$(git show "origin/generated/osv:$git_path" 2>/dev/null) || continue  # newly published
+            old_json=$(git show "$OSV_BASE_REF:$git_path" 2>/dev/null) || continue  # newly published
             jq -S 'del(.modified)' <<<"$old_json" | cmp -s - <(jq -S 'del(.modified)' "$json_file") && continue
             old_epoch=$(date -d "$(jq -r '.modified' <<<"$old_json")" +%s)
             if [[ $json_epoch -le $old_epoch ]]; then

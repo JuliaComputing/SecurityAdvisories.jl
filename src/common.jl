@@ -670,9 +670,10 @@ end
 
 Given a path to a directory of published advisories, fetch updates for all advisories that have jlsec_sources and update them in place.
 
-This uses the originally published JLSEC as the starting point when the updates are `combine`d; to ensure a particular field is clobbered
-you can pass it in `reset_fields`. When `reset_fields` is provided, only those fields are considered when looking to see if an update is
-significant enough to warrant an update.
+This uses the originally published JLSEC as the starting point when the updates are `combine`d.
+Pass fields in `reset_fields` to recompute their values from the feeds. An `affected` reset
+reapplies the advisory's `jlsec_upstream_range_reviews`. When `reset_fields` is provided,
+only those fields are considered when deciding whether to save an update.
 """
 function fetch_updates_for_all_advisories!(; path=joinpath(@__DIR__, "..", "advisories", "published"), reset_fields = Symbol[])
     n = 0
@@ -829,21 +830,40 @@ function search_package(pkg, filter_results)
         foreach(strip_rejected!, advisories)
         filter!(advisories) do advisory
             existing = find_existing_jlsec(advisory.id, vcat(advisory.upstream, advisory.aliases))
-            pkgs = vulnerable_packages(advisory)
-            vuln_with_upper_bound(x) = has_upper_bound(x) && is_vulnerable(x)
-            return pkg in pkgs && # only consider advisories that actually affect the requested package
-                minimum(x.published for x in advisory.jlsec_sources) > Dates.Date(2018,8,8) && # only consider advisories since Julia 1.0
-                (!isnothing(existing) ? (
-                    # An update to an existing advisory; only suggest it if the new one:
-                    !isempty(setdiff(pkgs, vulnerable_packages(existing))) || # contains new packages
-                    count(vuln_with_upper_bound, advisory.affected) > count(vuln_with_upper_bound, existing.affected) || # sets additional upper bounds
-                    (!is_valid(advisory) && is_valid(existing)) # or is no longer valid
-                ) : (
-                    # A new advisory; suggest it if it's both valid and still contains some
-                    # vulnerable range after stripping reviewed-and-rejected assessments
-                    (is_valid(advisory) && is_vulnerable(advisory))
-                ))
+            return should_propose_package_advisory(pkg, advisory, existing)
         end
     end
     return advisories
+end
+
+function should_propose_package_advisory(pkg, advisory, existing)
+    has_review = !isnothing(existing) && !isempty(existing.jlsec_upstream_range_reviews)
+    matches_feed = pkg in vulnerable_packages(advisory)
+    (matches_feed || has_review) || return false
+    # Only consider advisories since Julia 1.0.
+    minimum(x.published for x in advisory.jlsec_sources) > Dates.Date(2018,8,8) || return false
+    isnothing(existing) && return is_valid(advisory)
+
+    if has_review
+        effective = merge_fetched_updates(existing, (advisory,))
+        has_affected_package = matches_feed || pkg in vulnerable_packages(existing) || pkg in vulnerable_packages(effective)
+        if has_affected_package
+            Set(filter(is_vulnerable, effective.affected)) != Set(filter(is_vulnerable, existing.affected)) && return true
+            !is_valid(advisory) && is_valid(existing) && return true
+        end
+        ships_reviewed_component = any(pkg in packages_with_project(project)
+                                       for component in keys(existing.jlsec_upstream_range_reviews)
+                                       for project in upstream_projects_by_cpe(component))
+        (has_affected_package || ships_reviewed_component) || return false
+        reviewed_source_claims(effective) != reviewed_source_claims(existing) || return false
+        rejection = find_rejected(effective)
+        isnothing(rejection) && return true
+        _, entry = rejection
+        return haskey(entry, "packages") && pkg ∉ entry["packages"]
+    end
+
+    vuln_with_upper_bound(v) = has_upper_bound(v) && is_vulnerable(v)
+    return !issubset(vulnerable_packages(advisory), vulnerable_packages(existing)) ||
+        count(vuln_with_upper_bound, advisory.affected) > count(vuln_with_upper_bound, existing.affected) ||
+        (!is_valid(advisory) && is_valid(existing))
 end

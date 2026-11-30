@@ -25,7 +25,10 @@ function write_pr_outputs(n, reset_fields)
             n, " ", advisory_str, " with significant changes.")
         if !isempty(reset_fields)
             print(io, " The existing values in field(s) ", join("`" .* string.(reset_fields) .* "`", ", ", " and "),
-                " were discarded and reset to their newly-fetched values, and this only saved the updates if those fields changed.")
+                " were recomputed, and updates were saved only when those fields changed.")
+            if :affected in reset_fields
+                print(io, " Reviewed upstream ranges were preserved and reapplied to the affected packages.")
+            end
         end
         println(io, "\n")
         print_advisory_diff(io, "HEAD")

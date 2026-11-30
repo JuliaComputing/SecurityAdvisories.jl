@@ -193,6 +193,9 @@ its id, or `nothing` when no source's conversion matches (for example, after the
 metadata improves, or when the ranges came from more than one source).
 """
 function used_source(frontmatter)
+    # Reviewed ranges can replace a feed's claim. Show the raw claims from every
+    # source so a conflicting or newly corrected claim remains visible.
+    haskey(frontmatter, "jlsec_upstream_range_reviews") && return nothing
     target = Dict(string(e["pkg"]) => Set(string.(e["ranges"]))
                   for e in get(frontmatter, "affected", Any[]) if e isa AbstractDict)
     isempty(target) && return nothing
@@ -229,13 +232,20 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
     old_pkgs = Dict{String,Any}(string(get(e, "pkg", "?")) => get(e, "ranges", Any[]) for e in aff(old))
     new_affected = aff(new)
     pkgs = [string(get(e, "pkg", "")) for e in new_affected]
-    components = [(src_id, vp, ranges) for (src_id, vp, ranges) in source_affected(new)
+    raw_components = source_affected(new)
+    components = [(src_id, vp, ranges) for (src_id, vp, ranges) in raw_components
                   if any(in(packages_with_upstream_component(vp)), pkgs)]
     if !allequal(first.(components))
         # Several sources list components, but only one's data was used for the ranges
         used = pick_used(new)
         used === nothing || filter!(((src_id, _, _),) -> src_id == used, components)
     end
+    old_components = source_affected(old)
+    old_ranges = Dict((src_id, cpe) => ranges for (src_id, cpe, ranges) in old_components)
+    new_claims = Set((src_id, cpe) for (src_id, cpe, _) in raw_components)
+    all_pkgs = union(pkgs, keys(old_pkgs))
+    removed = [(src_id, cpe, ranges) for (src_id, cpe, ranges) in old_components
+               if (src_id, cpe) ∉ new_claims && any(in(packages_with_upstream_component(cpe)), all_pkgs)]
 
     function pkgline(e, indent)
         pkg = string(get(e, "pkg", "?"))
@@ -246,19 +256,26 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
         println(io, indent, "- **", pkg, "** at versions: ", ranges_str(newr), was)
     end
 
-    println(io, "- ", mdcode(id), from, isempty(components) ? " for packages:" : " for upstream project(s):")
-    if isempty(components)
+    has_components = !isempty(components) || !isempty(removed)
+    reviews = get(new, "jlsec_upstream_range_reviews", Dict())
+    headline = has_components || !isempty(reviews) ? " for upstream project(s):" : " for packages:"
+    println(io, "- ", mdcode(id), from, headline)
+    for (cpe, review) in sort!(collect(reviews); by=first)
+        println(io, "    - Reviewed upstream range for ", mdcode(cpe), ": ", ranges_str(review["reviewed_ranges"]))
+    end
+    if !has_components
         foreach(e -> pkgline(e, "    "), new_affected)
     else
-        old_components = Dict{Any,Any}((src_id, cpe) => ranges
-                                       for (src_id, cpe, ranges) in source_affected(old))
         for (src_id, cpe, newr) in components
-            oldr = get(old_components, (src_id, cpe), nothing)
+            oldr = get(old_ranges, (src_id, cpe), nothing)
             was = oldr === nothing || isequal(oldr, newr) ? "" : string(" (was: ", ranges_str(oldr), ")")
             unparsed = [r for r in newr if tryparse(VersionRange, string(r)) === nothing]
             note = isempty(unparsed) ? "" : string(" — ⚠ could not parse ", ranges_str(unparsed),
                                                    "; unparseable ranges count as all versions")
             println(io, "    - **", cpe, "** (per ", src_id, ") at versions: ", ranges_str(newr), was, note)
+        end
+        for (src_id, cpe, oldr) in removed
+            println(io, "    - **", cpe, "**: claim removed by ", src_id, " (was: ", ranges_str(oldr), ")")
         end
         println(io, "    - mapping to packages:")
         foreach(e -> pkgline(e, "        "), new_affected)
@@ -337,6 +354,7 @@ function print_advisory_diff(io::IO, spec; dir=pwd())
         end
 
         if !isequal(get(old, "affected", nothing), get(new, "affected", nothing)) ||
+           !isequal(get(old, "jlsec_upstream_range_reviews", nothing), get(new, "jlsec_upstream_range_reviews", nothing)) ||
            !isequal(source_affected(old), source_affected(new))
             push!(version_changes, (advisory_id(f), old, new))
         end
