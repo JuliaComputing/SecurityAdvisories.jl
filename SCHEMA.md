@@ -33,7 +33,7 @@ reason = "The maintainer confirms the issue was introduced in 1.2.1 and has no r
 references = ["https://example.invalid/maintainer-advisory"]
 ```
 
-`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. In automated searches and refreshes, the review takes precedence for that component in this package, and JLSEC recomputes the Julia ranges using current component metadata. The feed's claims are still stored in `jlsec_sources.affected`, so changes to those claims can be reviewed. Remove the review once the ordinary import gives the correct result.
+`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. In automated searches and refreshes, including an explicit `affected` reset, the review takes precedence for that component in this package, and JLSEC recomputes the Julia ranges using current component metadata. The feed's claims are still stored in `jlsec_sources.affected`, so changes to those claims can be reviewed. Remove the review once the ordinary import gives the correct result.
 
 `affected.ranges` uses Julia package versions. Build-specific details such as a patch applied to one JLL build should be assessed in Julia package versions.
 

@@ -670,9 +670,10 @@ end
 
 Given a path to a directory of published advisories, fetch updates for all advisories that have jlsec_sources and update them in place.
 
-This uses the originally published JLSEC as the starting point when the updates are `combine`d; to ensure a particular field is clobbered
-you can pass it in `reset_fields`. When `reset_fields` is provided, only those fields are considered when looking to see if an update is
-significant enough to warrant an update.
+This uses the originally published JLSEC as the starting point when the updates are `combine`d.
+Pass fields in `reset_fields` to recompute their values from the feeds. An `affected` reset
+carries forward and reapplies any `jlsec_upstreams` reviews. When `reset_fields` is provided,
+only those fields are considered when deciding whether to save an update.
 """
 function fetch_updates_for_all_advisories!(; path=joinpath(@__DIR__, "..", "advisories", "published"), reset_fields = Symbol[])
     n = 0
