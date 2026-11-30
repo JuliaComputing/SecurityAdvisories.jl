@@ -792,12 +792,7 @@ function to_osv_dict(s::AdvisorySource)
     return OrderedDict(string(f) => to_osv_dict(source_field(s, f)) for f in fieldnames(AdvisorySource) if is_populated(getfield(s, f)))
 end
 function to_osv_dict(a::Advisory)
-    d = OrderedDict(k => to_osv_dict(v) for (k,v) in osv_pairs(a) if is_populated(v))
-    if !isempty(a.jlsec_upstream_range_reviews) && !haskey(d, "affected")
-        # An OSV record without affected builds must be withdrawn. Keep the JLSEC
-        # review active so a later metadata update can map it to new builds.
-        get!(d, "withdrawn", to_osv_dict(a.modified))
-    end
+    d = OrderedDict{String,Any}(k => to_osv_dict(v) for (k,v) in osv_pairs(a) if is_populated(v))
     d["database_specific"] = OrderedDict{String,Any}("license" => "CC-BY-4.0")
     for (k,v) in database_specific_pairs(a)
         is_populated(v) || continue

@@ -38,7 +38,7 @@ references = ["https://example.invalid/maintainer-advisory"]
 
 `affected.ranges` uses Julia package versions. A patch applied to one JLL build requires a separate package assessment. For packages mapped from a reviewed component, refresh recomputes these ranges from component metadata.
 
-If the review maps to no affected packages, JLSEC retains the review for future refreshes and exports the OSV record as withdrawn until an affected package is identified.
+If a range review leaves a published advisory with no affected Julia packages, set its `withdrawn` date and keep the review. To reactivate the advisory after identifying affected builds, update `affected` and remove `withdrawn`.
 
 <details><summary>In practice, a valid JLSEC advisory looks like this:</summary>
 
