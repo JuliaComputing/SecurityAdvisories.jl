@@ -380,19 +380,99 @@ test_source(; kw...) = AdvisorySource(; id="CVE-2025-99999", imported=DateTime(2
 
 # Run `f()` with the component maps (normally computed from GeneralMetadata and Repology
 # data) replaced by fixtures, so component-to-package associations are under test control
-function with_component_maps(f; projects, packages)
+function with_component_maps(f; projects, packages, versions=nothing)
     # Ensure the real caches are populated so they can be restored afterwards
     SecurityAdvisories.upstream_projects_by_vendor_product("_", "_")
     SecurityAdvisories.packages_with_project("_")
     ups, pwp = SecurityAdvisories.UPSTREAM_PROJECTS_BY_VENDOR_PRODUCT, SecurityAdvisories.PACKAGES_WITH_PROJECT
-    old = (ups[], pwp[])
+    components = SecurityAdvisories.PACKAGE_COMPONENTS
+    old = (ups[], pwp[], components[])
     ups[], pwp[] = projects, packages
+    isnothing(versions) || (components[] = versions)
     try
         return f()
     finally
-        ups[], pwp[] = old
+        ups[], pwp[], components[] = old
     end
 end
+
+@testset "reviewed upstream ranges" begin
+    using SecurityAdvisories: merge_fetched_updates, should_propose_package_advisory, to_osv_dict, update
+    component = "example:zstd"
+    alias = "example:zstd_alias"
+    other = "example:other"
+    project = "repology.org/project/zstd"
+    other_project = "repology.org/project/other"
+    pkg, second_pkg = "Zstd_jll", "Other_jll"
+    open_range = VR{VersionNumber}(">= 1.2.1+0")
+    narrow_range = VR{VersionNumber}(">= 1.2.3+0, < 1.3.0+0")
+    feed = Dict(alias => ["= 1.2.3"])
+    review = """
+        [[affected]]
+        pkg = "$pkg"
+        ranges = [">= 1.2.1+0"]
+
+        [affected.jlsec_upstreams."$component"]
+        reviewed_ranges = [">= 1.2.1"]
+        reason = "The maintainer confirms earlier releases are affected."
+        references = ["https://example.invalid/maintainer-advisory"]
+        """
+    entry = only(tryparse(Advisory, "```toml\n" * review * "```").affected)
+    original = Advisory(id="JLSEC-2025-9999", upstream=["CVE-2025-99999"], affected=[entry],
+                        jlsec_sources=[test_source(affected=feed)])
+    fetched(ranges; affected=[PackageVulnerability(pkg, [narrow_range])]) =
+        Advisory(upstream=original.upstream, affected=affected,
+                 jlsec_sources=[test_source(imported=DateTime(2026,2,1), affected=ranges)])
+    @test tryparse(Advisory, sprint(print, original)) == original
+    osv_entry = only(to_osv_dict(original)["affected"])
+    @test osv_entry["database_specific"]["upstreams"][component]["reviewed_ranges"] == [">= 1.2.1"]
+    @test !haskey(osv_entry, "jlsec_upstreams")
+    @test !haskey(to_osv_dict(PackageVulnerability(pkg, [open_range])), "database_specific")
+
+    versions = Dict(v * "+0" => Dict(project => [v], other_project => ["2.0.1"])
+                    for v in ["1.2.0", "1.2.1", "1.2.3", "1.3.0"])
+    versions["1.2.0+0"][other_project] = ["2.0.0"]
+    with_component_maps(projects=Dict(("example", "zstd") => [project],
+                                      ("example", "zstd_alias") => [project],
+                                      ("example", "other") => [other_project]),
+                        packages=Dict(project => [pkg, second_pkg], other_project => [pkg]),
+                        versions=Dict(pkg => versions, second_pkg => versions)) do
+        same = fetched(feed)
+        @test !should_propose_package_advisory(pkg, same, original)
+        @test update(original, same) === original
+        @test only(merge_fetched_updates(original, [same]; reset_fields=[:affected]).affected) == entry
+
+        # Changed raw claims are still reported once, even if the effective range is unchanged.
+        revised_feed = Dict(alias => ["< 1.3.0"])
+        changed = fetched(revised_feed)
+        @test should_propose_package_advisory(pkg, changed, original)
+        refreshed = update(original, changed)
+        @test only(refreshed.jlsec_sources).affected == revised_feed
+        @test only(refreshed.affected) == entry
+        @test !should_propose_package_advisory(pkg, changed, refreshed)
+        @test isempty(recipe_update_candidates(refreshed))
+
+        # A claim can vanish without withdrawing an otherwise valid reviewed assessment.
+        missing_entry = fetched(Dict(); affected=PackageVulnerability[])
+        @test should_propose_package_advisory(pkg, missing_entry, original)
+        @test isnothing(update(original, missing_entry).withdrawn)
+
+        # Other component and package ranges remain effective.
+        other_entry = PackageVulnerability(second_pkg, [narrow_range])
+        expanded = fetched(merge(feed, Dict(other => ["= 2.0.0"])); affected=[only(same.affected), other_entry])
+        remapped = update(original, expanded)
+        @test only(v for v in remapped.affected if v.pkg == second_pkg) == other_entry
+        @test only(v for v in remapped.affected if v.pkg == pkg).ranges == [VR{VersionNumber}("*")]
+
+        # A fresh mapping can revise the Julia range while keeping the review.
+        versions["1.2.0+1"] = Dict(project => ["1.2.1"], other_project => ["2.0.1"])
+        @test should_propose_package_advisory(pkg, same, original)
+        remapped_entry = only(update(original, same).affected)
+        @test remapped_entry.ranges == [VR{VersionNumber}(">= 1.2.0+1")]
+        @test remapped_entry.jlsec_upstreams == entry.jlsec_upstreams
+    end
+end
+
 @testset "recipe update candidates" begin
     unbounded = [VR{VersionNumber}(">= 1.0.0")]
     bounded = [VR{VersionNumber}(">= 1.0.0, < 2.0.0")]

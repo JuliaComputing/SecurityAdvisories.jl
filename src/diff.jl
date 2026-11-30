@@ -193,6 +193,9 @@ its id, or `nothing` when no source's conversion matches (for example, after the
 metadata improves, or when the ranges came from more than one source).
 """
 function used_source(frontmatter)
+    # Reviewed ranges can replace a feed's claim. Show the raw claims from every
+    # source so a conflicting or newly corrected claim remains visible.
+    any(e -> e isa AbstractDict && haskey(e, "jlsec_upstreams"), get(frontmatter, "affected", Any[])) && return nothing
     target = Dict(string(e["pkg"]) => Set(string.(e["ranges"]))
                   for e in get(frontmatter, "affected", Any[]) if e isa AbstractDict)
     isempty(target) && return nothing
@@ -244,6 +247,10 @@ function print_version_ranges(io, id, old, new; from="", pick_used = used_source
         was = oldr === nothing ? (old === nothing ? "" : " (newly listed)") :
               isequal(oldr, newr) ? "" : string(" (was: ", ranges_str(oldr), ")")
         println(io, indent, "- **", pkg, "** at versions: ", ranges_str(newr), was)
+        for (cpe, review) in sort!(collect(get(e, "jlsec_upstreams", Dict())); by=first)
+            println(io, indent, "    - Reviewed upstream range for ", mdcode(cpe), ": ",
+                    ranges_str(review["reviewed_ranges"]))
+        end
     end
 
     println(io, "- ", mdcode(id), from, isempty(components) ? " for packages:" : " for upstream project(s):")

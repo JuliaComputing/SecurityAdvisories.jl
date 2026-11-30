@@ -16,6 +16,26 @@ Each advisory is canonically stored and edited as a Markdown file with TOML fron
         * References can contain URLs directly; these become `WEB` reference types
         * Severities can contain the CVSS string itself
     * Any additional fields whose names start with `jlsec_` are placed into `database_specific` (with the prefix removed). Currently there is only one supported database specific field, `jlsec_sources`, which stores information about the database(s) from which the advisory was imported (if imported). When an advisory was identified through an upstream (non-Julia) component — like the libraries that `_jll` packages provide — each source entry additionally lists its affected components in its own `affected` table, mapping each matched `"vendor:product"` identifier to that component's vulnerable ranges, verbatim in the source's own version numbers (e.g. `"lapack_project:lapack" = ["<= 3.10.0"]`).
+    * Each `affected` entry can have its own `jlsec_upstreams` table, exported as `affected[].database_specific.upstreams`. See [reviewed upstream ranges](#reviewed-upstream-ranges).
+
+### Reviewed upstream ranges
+
+Use `jlsec_upstreams` when evidence supports a correction to a component's affected releases for this Julia package, including a translation from Git commits to releases. It is keyed by the same `vendor:product` identifiers as `jlsec_sources.affected`.
+
+```toml
+[[affected]]
+pkg = "Example_jll"
+ranges = [">= 1.2.1+0"]
+
+[affected.jlsec_upstreams."example:libexample"]
+reviewed_ranges = [">= 1.2.1"]
+reason = "The maintainer confirms the issue was introduced in 1.2.1 and has no released fix."
+references = ["https://example.invalid/maintainer-advisory"]
+```
+
+`reviewed_ranges` uses the upstream component's release versions. Provide a reason and at least one evidence URL. In automated searches and refreshes, the review takes precedence for that component in this package, and JLSEC recomputes the Julia ranges using current component metadata. The feed's claims are still stored in `jlsec_sources.affected`, so changes to those claims can be reviewed. Remove the review once the ordinary import gives the correct result.
+
+`affected.ranges` uses Julia package versions. Build-specific details such as a patch applied to one JLL build should be assessed in Julia package versions.
 
 <details><summary>In practice, a valid JLSEC advisory looks like this:</summary>
 

@@ -829,21 +829,32 @@ function search_package(pkg, filter_results)
         foreach(strip_rejected!, advisories)
         filter!(advisories) do advisory
             existing = find_existing_jlsec(advisory.id, vcat(advisory.upstream, advisory.aliases))
-            pkgs = vulnerable_packages(advisory)
-            vuln_with_upper_bound(x) = has_upper_bound(x) && is_vulnerable(x)
-            return pkg in pkgs && # only consider advisories that actually affect the requested package
-                minimum(x.published for x in advisory.jlsec_sources) > Dates.Date(2018,8,8) && # only consider advisories since Julia 1.0
-                (!isnothing(existing) ? (
-                    # An update to an existing advisory; only suggest it if the new one:
-                    !isempty(setdiff(pkgs, vulnerable_packages(existing))) || # contains new packages
-                    count(vuln_with_upper_bound, advisory.affected) > count(vuln_with_upper_bound, existing.affected) || # sets additional upper bounds
-                    (!is_valid(advisory) && is_valid(existing)) # or is no longer valid
-                ) : (
-                    # A new advisory; suggest it if it's both valid and still contains some
-                    # vulnerable range after stripping reviewed-and-rejected assessments
-                    (is_valid(advisory) && is_vulnerable(advisory))
-                ))
+            return should_propose_package_advisory(pkg, advisory, existing)
         end
     end
     return advisories
+end
+
+function should_propose_package_advisory(pkg, advisory, existing)
+    reviewed = isnothing(existing) ? [] : filter(v -> !isempty(v.jlsec_upstreams), existing.affected)
+    pkg in vulnerable_packages(advisory) || any(v -> v.pkg == pkg, reviewed) || return false
+    # Only consider advisories since Julia 1.0.
+    minimum(x.published for x in advisory.jlsec_sources) > Dates.Date(2018,8,8) || return false
+    isnothing(existing) && return is_valid(advisory)
+
+    effective = advisory
+    if !isempty(reviewed)
+        effective = merge_fetched_updates(existing, (advisory,))
+        for entry in reviewed
+            updated = only(v for v in effective.affected if v.pkg == entry.pkg)
+            updated.ranges != entry.ranges && return true
+            reviewed_source_claims(entry, effective.jlsec_sources) !=
+                reviewed_source_claims(entry, existing.jlsec_sources) && return true
+        end
+    end
+
+    vuln_with_upper_bound(v) = has_upper_bound(v) && is_vulnerable(v)
+    return !issubset(vulnerable_packages(effective), vulnerable_packages(existing)) ||
+        count(vuln_with_upper_bound, effective.affected) > count(vuln_with_upper_bound, existing.affected) ||
+        (!is_valid(advisory) && is_valid(existing))
 end

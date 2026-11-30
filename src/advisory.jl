@@ -2,23 +2,55 @@ using DataStructures: OrderedDict
 using Dates: Dates, DateTime
 using CommonMark: CommonMark
 
+"""A reviewed range in an upstream component's release versions, with its supporting evidence."""
+@kwdef struct UpstreamRangeReview
+    reviewed_ranges::Vector{String}
+    reason::String
+    references::Vector{String}
+
+    function UpstreamRangeReview(reviewed_ranges, reason, references)
+        ranges = sort!(unique!(collect(String, reviewed_ranges)))
+        links = sort!(unique!(collect(String, references)))
+        isempty(ranges) && throw(ArgumentError("an upstream range review must supply reviewed_ranges"))
+        all(r -> tryparse(VersionRange, r) !== nothing, ranges) ||
+            throw(ArgumentError("invalid reviewed upstream ranges: $(repr(ranges))"))
+        isempty(strip(reason)) && throw(ArgumentError("an upstream range review must supply a reason"))
+        (isempty(links) || any(isempty ∘ strip, links)) &&
+            throw(ArgumentError("an upstream range review must supply evidence references"))
+        return new(ranges, reason, links)
+    end
+end
+Base.convert(::Type{UpstreamRangeReview}, d::AbstractDict) = UpstreamRangeReview(; Dict(Symbol(k)=>v for (k,v) in d)...)
+Base.:(==)(a::UpstreamRangeReview, b::UpstreamRangeReview) =
+    a.reviewed_ranges == b.reviewed_ranges && a.reason == b.reason && a.references == b.references
+Base.hash(r::UpstreamRangeReview, h::UInt) = hash((r.reviewed_ranges, r.reason, r.references), h)
+
 """
-    PackageVulnerability(; pkg, ranges)
+    PackageVulnerability(; pkg, ranges, jlsec_upstreams=Dict())
 
 Represent an item in OSV's `affected` array, but using ranges of `VersionRange` instead of named events.
 """
 @kwdef struct PackageVulnerability
     pkg::String
     ranges::Vector{VersionRange{VersionNumber}}
+    jlsec_upstreams::Dict{String,UpstreamRangeReview} = Dict{String,UpstreamRangeReview}()
+
+    function PackageVulnerability(pkg, ranges, jlsec_upstreams)
+        all(is_vendor_product, keys(jlsec_upstreams)) ||
+            throw(ArgumentError("expected vendor:product identifiers in jlsec_upstreams"))
+        return new(pkg, ranges, jlsec_upstreams)
+    end
 end
+PackageVulnerability(pkg, ranges) = PackageVulnerability(; pkg, ranges)
+is_vendor_product(s) = occursin(r"^[^:\s]+:[^:\s]+$", s)
 function Base.convert(::Type{PackageVulnerability}, d::AbstractDict)
     PackageVulnerability(; Dict(Symbol(k)=>(Symbol(k) == :ranges ? VersionRange{VersionNumber}.(v) : v) for (k,v) in d)...)
 end
 function Base.:(==)(a::PackageVulnerability, b::PackageVulnerability)
-    return a.pkg == b.pkg && a.ranges == b.ranges
+    return a.pkg == b.pkg && a.ranges == b.ranges && a.jlsec_upstreams == b.jlsec_upstreams
 end
 function Base.hash(a::PackageVulnerability, h::UInt)
-    return hash(a.pkg, hash(a.ranges, hash(0x30652ead7d10dc57, h)))
+    return hash((a.pkg, a.ranges, a.jlsec_upstreams), h)
 end
 is_vulnerable(v::PackageVulnerability) = !isempty(v.ranges)
 has_lower_bound(v::PackageVulnerability) = all(has_lower_bound, v.ranges)
@@ -189,9 +221,9 @@ There is just one place where we differ:
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
 osv_pairs(adv::Advisory) = [string(f)=>getproperty(adv, f) for f in osv_fieldnames(typeof(adv))]
-database_specific_fieldnames(::Type{Advisory}) = filter(startswith("jlsec_")∘string, fieldnames(Advisory))
-database_specific_pairs(adv::Advisory) =
-    [chopprefix(string(f), "jlsec_")=>getproperty(adv, f) for f in database_specific_fieldnames(typeof(adv))]
+database_specific_fieldnames(T::Type) = filter(startswith("jlsec_")∘string, fieldnames(T))
+database_specific_pairs(x) =
+    [chopprefix(string(f), "jlsec_")=>getproperty(x, f) for f in database_specific_fieldnames(typeof(x))]
 
 # Advisory identity is purely determined by the serialization format
 function Base.:(==)(a::Advisory, b::Advisory)
@@ -212,7 +244,7 @@ function Base.:≈(a::Advisory, b::Advisory)
         a.summary == b.summary &&
         a.details == b.details &&
         Set(a.severity) == Set(b.severity) &&
-        Set((v.pkg, v.ranges) for v in a.affected) == Set((v.pkg, v.ranges) for v in b.affected) &&
+        Set(a.affected) == Set(b.affected) &&
         Set(a.references) == Set(b.references) &&
         Set(a.credits) == Set(b.credits) &&
         Set((src.id, src.published, src.url, src.affected) for src in a.jlsec_sources) ==
@@ -270,6 +302,71 @@ identified through upstream (non-Julia) components.
 """
 is_direct(a::Advisory) = isempty(a.upstream)
 
+function upstream_components(pkg, source)
+    return ((vp, project, ranges) for (vp, ranges) in source.affected if contains(vp, ":")
+            for project in upstream_projects_by_cpe(vp) if pkg in packages_with_project(project))
+end
+
+function reviewed_upstream_projects(entry::PackageVulnerability)
+    ranges_by_project = Dict{String,Vector{String}}()
+    for (component, review) in sort!(collect(entry.jlsec_upstreams); by=first)
+        projects = filter(p -> entry.pkg in packages_with_project(p), upstream_projects_by_cpe(component))
+        if length(projects) != 1
+            @warn "Could not identify a unique project for a reviewed upstream range" package=entry.pkg component projects
+            return nothing
+        end
+        project = only(projects)
+        if get!(ranges_by_project, project, review.reviewed_ranges) != review.reviewed_ranges
+            @warn "Conflicting reviews for an upstream project" package=entry.pkg project
+            return nothing
+        end
+    end
+    return ranges_by_project
+end
+
+function project_reviewed_ranges(entry::PackageVulnerability, sources)
+    reviewed = reviewed_upstream_projects(entry)
+    isnothing(reviewed) && return entry
+
+    ranges = VersionRange{VersionNumber}[]
+    for (project, versions) in reviewed, version in versions
+        range = VersionRange(version; project=chopprefix(project, "repology.org/project/"))
+        append!(ranges, convert_versions(package_project_version_map(entry.pkg, project), range))
+    end
+
+    # Keep source selection for other projects. A feed's aliases for a reviewed
+    # project are replaced by the review regardless of which CPE spelling it used.
+    unreviewed = nothing
+    for source in sort(sources; by=preferred_id_sort ∘ srcid)
+        components = [(project, versions) for (_, project, versions) in upstream_components(entry.pkg, source)
+                      if !haskey(reviewed, project)]
+        isempty(components) && continue
+        converted = VersionRange{VersionNumber}[]
+        for (project, versions) in components, version in versions
+            range = tryparse(VersionRange, version; project=chopprefix(project, "repology.org/project/"))
+            append!(converted, isnothing(range) ? [VersionRange{VersionNumber}("*")] :
+                    convert_versions(package_project_version_map(entry.pkg, project), range))
+        end
+        candidate = PackageVulnerability(entry.pkg, merge_ranges(sort!(converted)))
+        unreviewed = isnothing(unreviewed) ? candidate : better_affected(unreviewed, candidate)
+    end
+    isnothing(unreviewed) || append!(ranges, unreviewed.ranges)
+    if isempty(ranges)
+        @warn "Reviewed upstream ranges no longer match any mapped package versions" package=entry.pkg
+        return entry
+    end
+    return PackageVulnerability(entry.pkg, merge_ranges(sort!(ranges)), entry.jlsec_upstreams)
+end
+
+function reviewed_source_claims(entry::PackageVulnerability, sources)
+    reviewed_components = Set(lowercase.(keys(entry.jlsec_upstreams)))
+    projects = Set(project for vp in reviewed_components for project in upstream_projects_by_cpe(vp)
+                   if entry.pkg in packages_with_project(project))
+    return Dict((srcid(source), vp) => ranges for source in sources for (vp, ranges) in source.affected
+                if lowercase(vp) in reviewed_components ||
+                   (contains(vp, ":") && any(in(projects), upstream_projects_by_cpe(vp))))
+end
+
 """
     recipe_update_candidates(advisory)
 
@@ -294,17 +391,18 @@ function recipe_update_candidates(a::Advisory)
         endswith(vuln.pkg, "_jll") && is_vulnerable(vuln) && !has_upper_bound(vuln) || continue
         # Versions of different upstream projects can't be compared, so find the largest fixed version per project
         fixed = Dict{String, VersionString}()
-        for src in a.jlsec_sources, (vp, ranges) in src.affected
-            contains(vp, ":") || continue
-            for proj in upstream_projects_by_cpe(vp)
-                vuln.pkg in packages_with_project(proj) || continue
-                project = chopprefix(proj, "repology.org/project/")
-                for v in ranges
-                    r = tryparse(VersionRange, v; project)
-                    # Only ranges with exclusive upper bounds tell us the upstream's fixed version
-                    !isnothing(r) && has_upper_bound(r) && !r.ubinclusive || continue
-                    fixed[project] = max(get(fixed, project, r.ub), r.ub)
-                end
+        reviewed = reviewed_upstream_projects(vuln)
+        isnothing(reviewed) && continue
+        feed_ranges = ((proj => ranges) for src in a.jlsec_sources
+                       for (_, proj, ranges) in upstream_components(vuln.pkg, src)
+                       if !haskey(reviewed, proj))
+        for (proj, ranges) in Iterators.flatten((reviewed, feed_ranges))
+            project = chopprefix(proj, "repology.org/project/")
+            for v in ranges
+                r = tryparse(VersionRange, v; project)
+                # Only ranges with exclusive upper bounds tell us the upstream's fixed version
+                !isnothing(r) && has_upper_bound(r) && !r.ubinclusive || continue
+                fixed[project] = max(get(fixed, project, r.ub), r.ub)
             end
         end
         append!(candidates, [chopsuffix(vuln.pkg, "_jll") => v for (_, v) in sort!(collect(fixed), by=first)])
@@ -346,8 +444,10 @@ Given an `original` advisory and some `updates`, return a new advisory with the 
 and new data from `updates`, but only if it results in material differences from the original
 """
 function update(original::Advisory, updates::Advisory)
-    result = combine(original, updates)
-    if (!is_valid(updates) && is_valid(original)) || (!is_vulnerable(updates) && is_vulnerable(original))
+    result = merge_fetched_updates(original, (updates,))
+    has_reviewed_range = any(v -> !isempty(v.jlsec_upstreams) && is_vulnerable(v), result.affected)
+    if (!is_valid(updates) && is_valid(original)) ||
+       (!is_vulnerable(updates) && is_vulnerable(original) && !has_reviewed_range)
         # Sometimes the new updates are rejected but haven't set a withdrawn date (typically from NVD)
         # Or if the updates have _no_ vulnerable ranges at all, that should also be considered as a withdraw
         result.withdrawn = Dates.now(Dates.UTC)
@@ -360,8 +460,23 @@ function fetch_updates(original::Advisory; reset_fields = Symbol[])
     src_ids = sort(srcid.(original.jlsec_sources), by=preferred_id_sort)
     isempty(src_ids) && throw(ArgumentError("cannot fetch updates for an advisory with no sources"))
     updates = SecurityAdvisories.fetch_advisory.(src_ids)
+    return merge_fetched_updates(original, updates; reset_fields)
+end
+
+function merge_fetched_updates(original::Advisory, updates; reset_fields=Symbol[])
     advisory = Advisory(; (f => getfield(original, f) for f in fieldnames(Advisory) if f ∉ reset_fields)...)
-    return foldl(combine, updates; init=advisory)
+    result = foldl(combine, updates; init=advisory)
+    for entry in original.affected
+        isempty(entry.jlsec_upstreams) && continue
+        projected = project_reviewed_ranges(entry, result.jlsec_sources)
+        idx = findfirst(v -> v.pkg == entry.pkg, result.affected)
+        if isnothing(idx)
+            push!(result.affected, projected)
+        else
+            result.affected[idx] = projected
+        end
+    end
+    return result
 end
 
 """
@@ -372,6 +487,8 @@ unless `b` is clearly better: having more ranges is generally more specific, and
 with upper bounds beat unbounded ones.
 """
 function better_affected(a::PackageVulnerability, b::PackageVulnerability)
+    isempty(a.jlsec_upstreams) || return a
+    isempty(b.jlsec_upstreams) || return b
     a.ranges == b.ranges && return a
     length(a.ranges) > length(b.ranges) && return a
     all(has_upper_bound, a.ranges) && return a
@@ -552,9 +669,14 @@ function to_toml_frontmatter_collection(r::Reference, xs)
     end
 end
 function to_toml_frontmatter(v::PackageVulnerability)
-    return OrderedDict("pkg" => to_toml_frontmatter(v.pkg),
-                    "ranges" => to_toml_frontmatter(v.ranges))
+    result = OrderedDict{String,Any}("pkg" => v.pkg, "ranges" => to_toml_frontmatter(v.ranges))
+    isempty(v.jlsec_upstreams) || (result["jlsec_upstreams"] = to_toml_frontmatter(v.jlsec_upstreams))
+    return result
 end
+to_toml_frontmatter(r::UpstreamRangeReview) =
+    OrderedDict{String,Any}("reviewed_ranges" => r.reviewed_ranges, "reason" => r.reason, "references" => r.references)
+to_toml_frontmatter(rs::Dict{String,UpstreamRangeReview}) =
+    OrderedDict(k => to_toml_frontmatter(rs[k]) for k in sort!(collect(keys(rs))))
 sort_collection(xs) = xs
 sort_collection(xs::Vector{Severity}) = sort(xs, by=x->(x.type, x.score))
 sort_collection(xs::Vector{PackageVulnerability}) = sort(xs, by=x->x.pkg)
@@ -681,7 +803,7 @@ function to_osv_dict(a::Advisory)
 end
 # Package vulnerabilities are the one thing we store quite differently:
 function to_osv_dict(vuln::PackageVulnerability)
-    return Dict{String, Any}(
+    result = Dict{String, Any}(
         "package" => OrderedDict(
             "ecosystem" => "Julia",
             "name" => vuln.pkg,
@@ -690,4 +812,8 @@ function to_osv_dict(vuln::PackageVulnerability)
         "ranges" => [OrderedDict("type"=>"SEMVER", "events"=>osv_events(vuln.ranges))],
         # TODO: "versions" => registered_versions_within_the_ranges(vuln.pkg, vuln.ranges)
     )
+    db = OrderedDict(k => to_osv_dict(v) for (k,v) in database_specific_pairs(vuln) if is_populated(v))
+    isempty(db) || (result["database_specific"] = db)
+    return result
 end
+to_osv_dict(rs::Dict{String,UpstreamRangeReview}) = to_toml_frontmatter(rs)
