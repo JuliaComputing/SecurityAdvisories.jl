@@ -38,7 +38,7 @@ references = ["https://example.invalid/maintainer-advisory"]
 
 `affected.ranges` uses Julia package versions. A patch applied to one JLL build requires a separate package assessment. For packages mapped from a component with an override, refresh recomputes these ranges from component metadata.
 
-If a range override leaves a published advisory with no affected Julia packages, set its `withdrawn` date and keep the override. To reactivate the advisory after identifying affected builds, update `affected` and remove `withdrawn`.
+If a range override leaves no affected Julia packages, reject an unpublished advisory entirely through the [`rejected.toml` mechanism](CONTRIBUTING.md#rejecting-an-upstream-advisory). If the advisory was already published, set its `withdrawn` field. To reactivate a withdrawn advisory after identifying affected builds, update `affected` and remove `withdrawn`.
 
 <details><summary>In practice, a valid JLSEC advisory looks like this:</summary>
 

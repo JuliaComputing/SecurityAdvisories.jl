@@ -23,7 +23,8 @@ end
 Base.convert(::Type{UpstreamRangeOverride}, d::AbstractDict) = UpstreamRangeOverride(; Dict(Symbol(k)=>v for (k,v) in d)...)
 Base.:(==)(a::UpstreamRangeOverride, b::UpstreamRangeOverride) =
     a.reviewed_ranges == b.reviewed_ranges && a.reason == b.reason && a.references == b.references
-Base.hash(r::UpstreamRangeOverride, h::UInt) = hash((r.reviewed_ranges, r.reason, r.references), h)
+Base.hash(r::UpstreamRangeOverride, h::UInt) =
+    hash((r.reviewed_ranges, r.reason, r.references), hash(0xd047ea42320f1f6c, h))
 
 """
     PackageVulnerability(; pkg, ranges)
