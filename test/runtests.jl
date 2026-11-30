@@ -426,9 +426,9 @@ end
     original = Advisory(id="JLSEC-2025-9999", upstream=["CVE-2025-99999"], affected=parsed.affected,
                         jlsec_upstream_range_reviews=parsed.jlsec_upstream_range_reviews,
                         jlsec_sources=[test_source(affected=feed)])
-    fetched(ranges; affected=[PackageVulnerability(pkg, [narrow_range])]) =
+    fetched(ranges; affected=[PackageVulnerability(pkg, [narrow_range])], imported=DateTime(2026,2,1)) =
         Advisory(upstream=original.upstream, affected=affected,
-                 jlsec_sources=[test_source(imported=DateTime(2026,2,1), affected=ranges)])
+                 jlsec_sources=[test_source(; imported, affected=ranges)])
     @test tryparse(Advisory, sprint(print, original)) == original
     osv = to_osv_dict(original)
     @test osv["database_specific"]["upstream_range_reviews"][component]["reviewed_ranges"] == [">= 1.2.1"]
@@ -527,7 +527,7 @@ end
         @test !should_propose_package_advisory(pkg, missing_entry, no_affected)
 
         # A change to the reviewed component's claim still matters with no affected Julia builds.
-        no_build_matches = fetched(revised_feed; affected=PackageVulnerability[])
+        no_build_matches = fetched(revised_feed; affected=PackageVulnerability[], imported=DateTime(2026,3,1))
         @test should_propose_package_advisory(pkg, no_build_matches, no_affected)
         @test !should_propose_package_advisory("XZ_jll", no_build_matches, no_affected)
         claim_update = update(no_affected, no_build_matches)
