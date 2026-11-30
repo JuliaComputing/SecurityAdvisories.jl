@@ -220,7 +220,10 @@ There is just one place where we differ:
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
-osv_pairs(adv::Advisory) = [string(f)=>getproperty(adv, f) for f in osv_fieldnames(typeof(adv))]
+osv_pairs(adv::Advisory) = [
+    string(f) => (f == :affected ? filter(is_vulnerable, adv.affected) : getproperty(adv, f))
+    for f in osv_fieldnames(typeof(adv))
+]
 database_specific_fieldnames(T::Type) = filter(startswith("jlsec_")∘string, fieldnames(T))
 database_specific_pairs(x) =
     [chopprefix(string(f), "jlsec_")=>getproperty(x, f) for f in database_specific_fieldnames(typeof(x))]
@@ -357,10 +360,6 @@ function project_reviewed_ranges(entry::PackageVulnerability, sources)
     for candidate in values(unreviewed)
         append!(ranges, candidate.ranges)
     end
-    if isempty(ranges)
-        @warn "Reviewed upstream ranges no longer match any mapped package versions" package=entry.pkg
-        return entry
-    end
     return PackageVulnerability(entry.pkg, merge_ranges(sort!(ranges)), entry.jlsec_upstreams)
 end
 
@@ -451,11 +450,12 @@ and new data from `updates`, but only if it results in material differences from
 """
 function update(original::Advisory, updates::Advisory)
     result = merge_fetched_updates(original, (updates,))
-    has_reviewed_range = any(v -> !isempty(v.jlsec_upstreams) && is_vulnerable(v), result.affected)
+    has_upstream_review = any(v -> !isempty(v.jlsec_upstreams), result.affected)
     if (!is_valid(updates) && is_valid(original)) ||
-       (!is_vulnerable(updates) && is_vulnerable(original) && !has_reviewed_range)
+       (!is_vulnerable(updates) && is_vulnerable(original) && !has_upstream_review)
         # Sometimes the new updates are rejected but haven't set a withdrawn date (typically from NVD)
-        # Or if the updates have _no_ vulnerable ranges at all, that should also be considered as a withdraw
+        # A feed that finds no affected builds is also a withdrawal unless a review
+        # determines package eligibility. A review may match builds again as metadata changes.
         result.withdrawn = Dates.now(Dates.UTC)
     end
     original ≈ result && return original # No need to update if nothing relevant changed

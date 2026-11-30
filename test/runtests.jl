@@ -478,6 +478,20 @@ end
         remapped_entry = only(update(original, same).affected)
         @test remapped_entry.ranges == [VR{VersionNumber}(">= 1.2.0+1")]
         @test remapped_entry.jlsec_upstreams == entry.jlsec_upstreams
+
+        # When metadata shows there are no affected builds, keep the review for future
+        # reprojection and stop reporting the package as affected.
+        for components in values(versions)
+            components[project] = ["1.2.0"]
+        end
+        @test should_propose_package_advisory(pkg, missing_entry, original)
+        no_affected = update(original, missing_entry)
+        @test isnothing(no_affected.withdrawn)
+        @test isempty(only(no_affected.affected).ranges)
+        @test only(no_affected.affected).jlsec_upstreams == entry.jlsec_upstreams
+        @test tryparse(Advisory, sprint(print, no_affected)) == no_affected
+        @test !haskey(to_osv_dict(no_affected), "affected")
+        @test !should_propose_package_advisory(pkg, missing_entry, no_affected)
     end
 end
 
