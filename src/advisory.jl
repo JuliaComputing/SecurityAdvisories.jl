@@ -130,10 +130,12 @@ end
     function AdvisorySource(id, imported, modified, published, url, html_url, fields, database_specific, affected)
         # Ensure and fields and affecteds are sorted upon construction
         new(id, imported, modified, published, url, html_url, sort(collect(String, fields)), database_specific,
-            OrderedDict{String, Vector{String}}(String(k) => sort!(unique!(collect(String, v)))
-                                                for (k, v) in sort(collect(affected), by=String∘first)))
+            sorted_upstream_affected(affected))
     end
 end
+"Normalize a `\"vendor:product\" => ranges` table, sorting its keys and each list of ranges to avoid churn"
+sorted_upstream_affected(d) = OrderedDict{String, Vector{String}}(String(k) => sort!(unique!(collect(String, v)))
+                                                                  for (k, v) in sort(collect(d), by=String∘first))
 Base.:(==)(a::AdvisorySource, b::AdvisorySource) = to_toml_frontmatter(a) == to_toml_frontmatter(b)
 Base.hash(a::AdvisorySource, h::UInt) = hash(to_toml_frontmatter(a), hash(0xa3a999db00b21f4d, h))
 Base.convert(::Type{AdvisorySource}, d::AbstractDict) = AdvisorySource(; Dict(Symbol(k)=>v for (k,v) in d)...)
@@ -186,8 +188,13 @@ There is just one place where we differ:
     credits::Vector{Credit} = Credit[]
     ## JLSEC database_specific fields:
     # Upstream claims (in the shape of a source's `affected`) that the published `affected` overrides
-    jlsec_overridden_affected::Dict{String, Vector{String}} = Dict{String, Vector{String}}()
+    jlsec_overridden_affected::OrderedDict{String, Vector{String}} = OrderedDict{String, Vector{String}}()
     jlsec_sources::Vector{AdvisorySource} = AdvisorySource[]
+    function Advisory(args...)
+        a = new(args...)
+        a.jlsec_overridden_affected = sorted_upstream_affected(a.jlsec_overridden_affected)
+        return a
+    end
 end
 osv_fieldnames(::Type{Advisory}) = filter(!startswith("jlsec_")∘string, fieldnames(Advisory))
 osv_pairs(adv::Advisory) = [string(f)=>getproperty(adv, f) for f in osv_fieldnames(typeof(adv))]
@@ -217,7 +224,7 @@ function Base.:≈(a::Advisory, b::Advisory)
         Set((v.pkg, v.ranges) for v in a.affected) == Set((v.pkg, v.ranges) for v in b.affected) &&
         Set(a.references) == Set(b.references) &&
         Set(a.credits) == Set(b.credits) &&
-        overridden_claims(a) == overridden_claims(b) &&
+        a.jlsec_overridden_affected == b.jlsec_overridden_affected &&
         Set((src.id, src.published, src.url, src.affected) for src in a.jlsec_sources) ==
         Set((src.id, src.published, src.url, src.affected) for src in b.jlsec_sources)
 end
@@ -341,8 +348,6 @@ Return `true` if the advisory is published by its upstream sources and not dispu
 function is_valid(a::Advisory)
     return all(!isnothing(src.published) for src in a.jlsec_sources) && !is_disputed(a) && !is_rejected(a) && isnothing(a.withdrawn)
 end
-
-overridden_claims(a::Advisory) = Dict(vp => Set(ranges) for (vp, ranges) in a.jlsec_overridden_affected)
 
 """
     drop_overridden_affected!(updates::Advisory, overridden)
@@ -546,7 +551,6 @@ function to_toml_frontmatter(a::Advisory)
         string(f) => to_toml_frontmatter(
             f == :affected ? filter(is_vulnerable, getproperty(a, f)) : # Skip (empty) non-vulnerabilities
             f in (:aliases, :upstream, :related) ? sort(getproperty(a, f), by=preferred_id_sort) : # Ensure lists of ids are sorted by preferred_id_sort
-            f == :jlsec_overridden_affected ? OrderedDict(k => sort(v) for (k, v) in sort(collect(a.jlsec_overridden_affected), by=first)) :
             getproperty(a, f))
         for f in fieldnames(Advisory) if
             is_populated(getproperty(a, f)) && (f ∉ (:summary, :details))) # Summary and details are not frontmatter

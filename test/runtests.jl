@@ -407,6 +407,10 @@ end
 
     @test tryparse(Advisory, sprint(print, existing)) == existing
     @test occursin("[jlsec_overridden_affected]", sprint(print, existing))
+    # Kept sorted, so hand-edited orderings don't cause churn
+    unsorted = Advisory(jlsec_overridden_affected=Dict("b:b" => ["< 2", "= 1", "< 2"], "a:a" => ["= 3"]))
+    @test collect(unsorted.jlsec_overridden_affected) == ["a:a" => ["= 3"], "b:b" => ["< 2", "= 1"]]
+    @test sprint(print, tryparse(Advisory, sprint(print, unsorted))) == sprint(print, unsorted)
     @test SecurityAdvisories.to_osv_dict(existing)["database_specific"]["overridden_affected"] == Dict(nasm => bad_claim)
 
     with_component_maps(projects=Dict(("nasm", "netwide_assembler") => ["nasm"], ("example", "other") => ["other"]),
