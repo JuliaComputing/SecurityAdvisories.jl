@@ -78,6 +78,22 @@ jobs:
           echo "changes=true" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Compose commit message
+      id: commit-message
+      if: steps.git-check.outputs.changes == 'true'
+      env:
+        TITLE: ${{ steps.identify.outputs.title }}
+        BRANCH: ${{ steps.identify.outputs.branch }}
+      run: |
+        IFS= read -r delimiter < /proc/sys/kernel/random/uuid
+        {
+          printf 'commit_message<<%s\n' "$delimiter"
+          printf '%s\n\n' "$TITLE"
+          printf '`julia --project=. scripts/search_upstream_advisories.jl "%s" "%s"`\n' "${HAYSTACK:-$BRANCH}" "$FILTER"
+          printf '%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          printf '%s\n' "$delimiter"
+        } >> "$GITHUB_OUTPUT"
+
     - name: Create Pull Request
       id: create_pull_request
       if: steps.git-check.outputs.changes == 'true'
@@ -87,11 +103,7 @@ jobs:
         committer: JLSEC[bot] <234068973+jlsec-bot@users.noreply.github.com>
         push-to-fork: jlsec-bot/SecurityAdvisories.jl
         title: ${{ steps.identify.outputs.title }}
-        commit-message: |
-          ${{ steps.identify.outputs.title }}
-
-          `julia --project=. scripts/search_upstream_advisories.jl "${{ env.HAYSTACK || steps.identify.outputs.branch }}" "${{ env.FILTER }}"`
-          ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        commit-message: ${{ steps.commit-message.outputs.commit_message }}
         body: ${{ steps.identify.outputs.body }}
         branch: ${{ steps.identify.outputs.branch }}
         draft: true
