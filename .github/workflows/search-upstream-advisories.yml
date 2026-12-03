@@ -1,9 +1,14 @@
 name: Search for upstream advisories
 
+# Trigger a search on the bot's fork (omit haystack for an ecosystem search):
+# gh api repos/jlsec-bot/SecurityAdvisories.jl/dispatches \
+#   -f event_type=search -f 'client_payload[haystack]=OpenSSL_jll' -F 'client_payload[filter]=false'
 on:
   schedule:
     # Run once a day
     - cron: '0 5 */1 * *'
+  repository_dispatch:
+    types: [search]
   workflow_dispatch:
     inputs:
       haystack:
@@ -25,17 +30,23 @@ concurrency:
 
 jobs:
   identify-advisories:
+    if: github.event_name != 'schedule' || github.repository == 'JuliaLang/SecurityAdvisories.jl'
     name: >-
       ${{
         github.event_name == 'schedule' && 'Ecosystem search (scheduled)'
-        || (github.event_name == 'workflow_dispatch' && (inputs.haystack == '' || inputs.haystack == null) && 'Ecosystem search (manual)')
-        || format('Search {0}', inputs.haystack)
+        || ((github.event.client_payload.haystack || inputs.haystack) && format('Search {0}', github.event.client_payload.haystack || inputs.haystack))
+        || (github.event_name == 'repository_dispatch' && 'Ecosystem search (dispatch)' || 'Ecosystem search (manual)')
       }}
     runs-on: ubuntu-latest
+    env:
+      HAYSTACK: ${{ github.event.client_payload.haystack || inputs.haystack || '' }}
+      FILTER: ${{ format('{0}', github.event.client_payload.filter) != 'false' && format('{0}', inputs.filter) != 'false' }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        repository: ${{ github.repository == 'jlsec-bot/SecurityAdvisories.jl' && 'JuliaLang/SecurityAdvisories.jl' || github.repository }}
+        ref: ${{ github.repository == 'jlsec-bot/SecurityAdvisories.jl' && 'main' || '' }}
         persist-credentials: false
 
     - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
@@ -55,8 +66,6 @@ jobs:
     - name: Run search script
       id: identify
       env:
-        HAYSTACK: ${{ inputs.haystack || '' }}
-        FILTER: ${{ inputs.filter == null || inputs.filter }}
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
       run: |
@@ -81,7 +90,7 @@ jobs:
         commit-message: |
           ${{ steps.identify.outputs.title }}
 
-          `julia --project=. scripts/search_upstream_advisories.jl "${{ inputs.haystack || steps.identify.outputs.branch }}" "${{ inputs.filter == null || inputs.filter }}"`
+          `julia --project=. scripts/search_upstream_advisories.jl "${{ env.HAYSTACK || steps.identify.outputs.branch }}" "${{ env.FILTER }}"`
           ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         body: ${{ steps.identify.outputs.body }}
         branch: ${{ steps.identify.outputs.branch }}
@@ -92,6 +101,7 @@ jobs:
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: urdr_token
       if: >-
+        github.repository != 'jlsec-bot/SecurityAdvisories.jl' &&
         steps.git-check.outputs.changes == 'true' &&
         steps.identify.outputs.recipe_updates != '' &&
         steps.identify.outputs.recipe_updates != '[]'
@@ -103,7 +113,7 @@ jobs:
         permission-actions: write
 
     - name: Request JLL recipe updates
-      if: steps.urdr_token.outcome == 'success'
+      if: github.repository != 'jlsec-bot/SecurityAdvisories.jl' && steps.urdr_token.outcome == 'success'
       env:
         GH_TOKEN: ${{ steps.urdr_token.outputs.token }}
         RECIPE_UPDATES: ${{ steps.identify.outputs.recipe_updates }}
