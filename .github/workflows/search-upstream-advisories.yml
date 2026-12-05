@@ -63,10 +63,8 @@ jobs:
       with:
         version: '1'
     - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
-      env:
-        CACHE_ARCH: ${{ runner.arch }}
       with:
-        cache-name: julia-cache;workload=root;julia=${{ steps.julia.outputs.julia-version }};arch=${{ env.CACHE_ARCH }}
+        cache-name: julia-cache;workload=root;julia=${{ steps.julia.outputs.julia-version }};arch=${{ runner.arch }}
         delete-old-caches: false
         save-always: false
 
@@ -143,7 +141,7 @@ jobs:
         fi
         # Each branch is independent: report a failure and carry on with the rest
         publish() {
-          local result="$1" branch title pr number url
+          local result=$1 branch title pr number url
           branch=$(jq -r '.branch' <<< "$result")
           title=$(jq -r '.title' <<< "$result")
           jq -r '.body' <<< "$result" > "$RUNNER_TEMP/body.md"
