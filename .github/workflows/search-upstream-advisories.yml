@@ -8,11 +8,16 @@ name: Search for upstream advisories
 # against an upstream project, naming every package that bundles it. The scheduled runs
 # consider the changes since the last scheduled run.
 
+# Trigger a search on the bot's fork:
+# gh api repos/jlsec-bot/SecurityAdvisories.jl/dispatches \
+#   -f event_type=search -f 'client_payload[haystack]=OpenSSL_jll' -F 'client_payload[filter]=false'
 on:
   schedule:
     # Twice a day
     - cron: '30 2 * * *'
     - cron: '30 14 * * *'
+  repository_dispatch:
+    types: [search]
   workflow_dispatch:
     inputs:
       haystack:
@@ -39,12 +44,15 @@ concurrency:
 
 jobs:
   search:
-    name: ${{ github.event_name == 'schedule' && 'Search the changes since the last run' || format('Search {0}', inputs.haystack) }}
+    if: github.event_name != 'schedule' || github.repository == 'JuliaLang/SecurityAdvisories.jl'
+    name: ${{ github.event_name == 'schedule' && 'Search the changes since the last run' || format('Search {0}', github.event.client_payload.haystack || inputs.haystack) }}
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        repository: ${{ github.repository == 'jlsec-bot/SecurityAdvisories.jl' && 'JuliaLang/SecurityAdvisories.jl' || github.repository }}
+        ref: ${{ github.repository == 'jlsec-bot/SecurityAdvisories.jl' && 'main' || '' }}
         persist-credentials: false
         # The search branches are pushed to a fork, which needs the history they build on
         fetch-depth: 0
@@ -67,8 +75,8 @@ jobs:
     - name: Search and commit the findings to branches
       id: search
       env:
-        HAYSTACK: ${{ inputs.haystack }}
-        FILTER: ${{ inputs.filter }}
+        HAYSTACK: ${{ github.event.client_payload.haystack || inputs.haystack || '' }}
+        FILTER: ${{ format('{0}', github.event.client_payload.filter) != 'false' && format('{0}', inputs.filter) != 'false' }}
         COMPONENTS: ${{ inputs.components }}
         RESULTS: ${{ runner.temp }}/search-results.json
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -97,7 +105,7 @@ jobs:
     # ask Urdarbrunnr to open the corresponding Yggdrasil recipe update PRs
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: urdr_token
-      if: steps.search.outputs.recipe_updates == 'true'
+      if: github.repository != 'jlsec-bot/SecurityAdvisories.jl' && steps.search.outputs.recipe_updates == 'true'
       with:
         app-id: ${{ secrets.URDARBRUNNR_APP_ID }}
         private-key: ${{ secrets.URDARBRUNNR_APP_KEY }}
@@ -112,6 +120,7 @@ jobs:
         URDR_TOKEN: ${{ steps.urdr_token.outputs.token }}
         RESULTS: ${{ runner.temp }}/search-results.json
         FORK: jlsec-bot/SecurityAdvisories.jl
+        TARGET_REPO: ${{ github.repository == 'jlsec-bot/SecurityAdvisories.jl' && 'JuliaLang/SecurityAdvisories.jl' || github.repository }}
       run: |
         gh auth setup-git
         git remote add fork "https://github.com/$FORK.git"
@@ -134,15 +143,18 @@ jobs:
           jq -r '.body' <<< "$result" > "$RUNNER_TEMP/body.md"
           git push -q -f fork "refs/heads/$branch:refs/heads/$branch" || return 1
           # `gh pr list --head` cannot filter by the fork's owner, but the REST API can
-          pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f head="jlsec-bot:$branch" -f state=open --jq '.[0] | select(.) | "\(.number) \(.html_url)"') || return 1
+          pr=$(gh api -X GET "repos/$TARGET_REPO/pulls" -f head="jlsec-bot:$branch" -f state=open --jq '.[0] | select(.) | "\(.number) \(.html_url)"') || return 1
           read -r number url <<< "$pr"
           if [[ -z "$number" ]]; then
-            url=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "jlsec-bot:$branch" --base main --draft --title "$title" --body-file "$RUNNER_TEMP/body.md") || return 1
+            url=$(gh pr create --repo "$TARGET_REPO" --head "jlsec-bot:$branch" --base main --draft --title "$title" --body-file "$RUNNER_TEMP/body.md") || return 1
             echo "Opened $url for $branch"
           else
             # Through REST, since `gh pr edit` uses GraphQL queries that need the read:org scope
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f title="$title" -F body=@"$RUNNER_TEMP/body.md" --silent || return 1
+            gh api -X PATCH "repos/$TARGET_REPO/pulls/$number" -f title="$title" -F body=@"$RUNNER_TEMP/body.md" --silent || return 1
             echo "Updated $url for $branch"
+          fi
+          if [[ "$GITHUB_REPOSITORY" == "$FORK" ]]; then
+            return 0
           fi
           # Unbounded JLLs whose upstream fix version is known just need a new build;
           # ask Urdarbrunnr to open the corresponding Yggdrasil recipe update PRs
